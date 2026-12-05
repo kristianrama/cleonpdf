@@ -4423,7 +4423,8 @@ fn right_to_left_text_is_typed_and_clicked_in_display_order() {
     let shown = editor(&h).screen_rect();
     assert!((shown.right() - source.right()).abs() < 2.0, "a right-to-left line keeps its right edge: {shown:?} from {source:?}");
     // The first letter typed is the rightmost: a click at the right end puts the caret before it.
-    click(&mut h, egui::pos2(shown.right() - 2.0, shown.center().y));
+    // (Its first line: with a wider Hebrew face the line wraps, as the rewrite would.)
+    click(&mut h, egui::pos2(shown.right() - 2.0, shown.top() + 4.0));
     h.event(egui::Event::Text("א".into()));
     h.run_steps(2);
     assert_eq!(editor(&h).text, "אשלום עולם", "a click at the right end of a right-to-left line is its start");
@@ -4435,7 +4436,8 @@ fn right_to_left_text_is_typed_and_clicked_in_display_order() {
     assert_eq!(editor(&h).text, "אשבלום עולם");
     // A click at the left end is the end of the text.
     let shown = editor(&h).screen_rect();
-    click(&mut h, egui::pos2(shown.left() + 2.0, shown.center().y));
+    // (Its last line.)
+    click(&mut h, egui::pos2(shown.left() + 2.0, shown.bottom() - 4.0));
     h.event(egui::Event::Text("ג".into()));
     h.run_steps(2);
     assert_eq!(editor(&h).text, "אשבלום עולםג", "a click at the left end of a right-to-left line is its end");

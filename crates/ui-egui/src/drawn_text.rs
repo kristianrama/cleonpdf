@@ -506,6 +506,15 @@ mod tests {
             let right = first.clusters.iter().map(|c| c.x.end).fold(0.0f32, f32::max);
             assert!((right - 60.0).abs() < 0.5 || right <= 60.0, "{right}");
         });
+        // Wrapped right to left: the right end of the first line is the start, the left end of
+        // the last line is the end.
+        let text = "שלום עולם";
+        with_layout(text, 30.0, |l| {
+            assert_eq!(l.rows.len(), 2);
+            assert_eq!(l.index_at(Pos2::new(28.0, 2.0)), 0);
+            let last = &l.rows[1];
+            assert_eq!(l.index_at(Pos2::new(0.5, last.top + 2.0)), 9);
+        });
         with_layout("", 100.0, |l| {
             assert_eq!(l.rows.len(), 1);
             assert_eq!(l.index_at(Pos2::new(3.0, 3.0)), 0);
