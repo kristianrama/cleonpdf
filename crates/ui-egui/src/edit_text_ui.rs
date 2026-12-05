@@ -189,8 +189,8 @@ impl LineEditor {
         (self.max_width > self.rect.width()).then_some(self.max_width)
     }
 
-    /// Where the editor is on screen. A paragraph that reads turned is edited upright, so this is
-    /// not its box.
+    /// Where the editor is on screen: for a paragraph that reads turned, the screen box around
+    /// it, which it is edited in, turned.
     pub fn screen_rect(&self) -> Rect {
         self.rect
     }
@@ -917,7 +917,7 @@ pub(crate) fn install_source_fonts(ctx: &egui::Context, doc: &cleonpdf_engine::D
     families
 }
 
-fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32, width: f32) -> egui::text::LayoutJob {
+fn editor_job(ctx: &egui::Context, ed: &LineEditor, text: &str, scale: f32, width: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     // An unchanged PDF row already has an authoritative line break. Do not rewrap it
     // because font rounding or a fallback face measures a fraction of a pixel wider.
@@ -963,11 +963,13 @@ fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32, width: f32
             if embedded && let Some(name) = ed.fonts.get(&line.font) {
                 font.family = FontFamily::Name(name.clone().into());
             }
-            let native_width = ui.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
-            let target_width = ((line.rect[2] - line.rect[0]) * look.size / line.size.max(0.01)) as f32 * scale;
+            let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
             // A line turned in user space has a box that is not its length along the baseline (at
-            // 90° its width is the text's height): no fit, natural advances.
-            let spacing = if original_face && !turned(block, 0) {
+            // 90° its width is the text's height): at a quarter turn its length is the box's other
+            // side; at any other angle there is no fit, natural advances.
+            let length = run_length(line.rect, block.rotation);
+            let target_width = (length.unwrap_or(0.0) * look.size / line.size.max(0.01)) as f32 * scale;
+            let spacing = if original_face && length.is_some() {
                 (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32
             } else {
                 0.0
@@ -1001,11 +1003,11 @@ fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32, width: f32
 
 /// Align the editable galley's baselines to the source rows instead of egui's interface
 /// leading. Glyphs, meshes, caret and selection receive the same transform.
-fn editor_galley(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32, width: f32) -> Arc<egui::Galley> {
-    let mut job = editor_job(ui, ed, text, scale, width);
+fn editor_galley(ctx: &egui::Context, ed: &LineEditor, text: &str, scale: f32, width: f32) -> Arc<egui::Galley> {
+    let mut job = editor_job(ctx, ed, text, scale, width);
     let centered = job.halign == egui::Align::Center;
     job.halign = egui::Align::LEFT;
-    let mut galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
     let Some((block, lines)) = &ed.source else { return galley };
     // Rows of text turned in user space are not rows down user space's y (also on a landscape
     // page whose /Rotate makes them read upright), so the galley keeps its own leading.
@@ -1075,6 +1077,103 @@ fn editor_galley(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32, width: 
     galley
 }
 
+/// Where a paragraph that reads turned on screen is edited: its text laid out upright in a box
+/// `size` long and deep, turned `angle` radians clockwise about `centre`, the centre of the
+/// paragraph's box, so the draft sits over the text it replaces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TurnedBox {
+    centre: Pos2,
+    size: Vec2,
+    angle: f32,
+}
+
+impl TurnedBox {
+    fn turn(v: Vec2, angle: f32) -> Vec2 {
+        let (sin, cos) = angle.sin_cos();
+        Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
+    }
+
+    /// A point of the upright layout (from its top left) on screen.
+    fn to_screen(self, local: Vec2) -> Pos2 {
+        self.centre + Self::turn(local - self.size / 2.0, self.angle)
+    }
+
+    /// A screen point in the upright layout.
+    fn to_local(self, p: Pos2) -> Vec2 {
+        Self::turn(p - self.centre, -self.angle) + self.size / 2.0
+    }
+
+    /// The corners of `r` (in the upright layout) on screen, clockwise as drawn.
+    fn corners(self, r: Rect) -> Vec<Pos2> {
+        [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().map(|c| self.to_screen(c.to_vec2())).collect()
+    }
+
+    /// The screen box around `r` (in the upright layout).
+    fn bounds(self, r: Rect) -> Rect {
+        Rect::from_points(&self.corners(r))
+    }
+}
+
+/// The paragraph's turned editing box: centred on its box on screen, as long as it runs along its
+/// baseline and as deep as it runs across it, turned the way it reads. `None` when the numbers
+/// aren't usable.
+fn turned_box(xf: &PageXform, info: &DocInfo, page: usize, block: &cleonpdf_engine::TextBlock, turn: u16) -> Option<(TurnedBox, f32)> {
+    let (rect, along) = editing_rect(block, turn)?;
+    let r = xf.user_rect(info, page, rect);
+    let u = baseline_dir(xf, info, page, block);
+    let t = TurnedBox { centre: r.center(), size: r.size(), angle: u.y.atan2(u.x) };
+    (t.centre.x.is_finite() && t.centre.y.is_finite() && t.size.x > 0.0 && t.size.y > 0.0 && t.angle.is_finite()).then_some((t, along))
+}
+
+/// The selection `range` of `galley` as one rectangle per row, in the galley's own coordinates.
+fn selection_rects(galley: &egui::Galley, range: std::ops::Range<usize>) -> Vec<Rect> {
+    let mut out = Vec::new();
+    let mut first = 0usize;
+    for row in &galley.rows {
+        let count = row.char_count_excluding_newline().0;
+        let last = first.saturating_add(count);
+        let (a, b) = (range.start.max(first), range.end.min(last));
+        if a < b {
+            let x = |i: usize| row.pos.x + row.x_offset(egui::epaint::text::CharIndex(i - first));
+            let r = row.rect();
+            out.push(Rect::from_min_max(Pos2::new(x(a), r.top()), Pos2::new(x(b), r.bottom())));
+        }
+        first = last.saturating_add(usize::from(row.ends_with_newline));
+    }
+    out
+}
+
+/// The word around character `at` of `text`: letters, digits and underscores, or `at` alone.
+fn word_at(text: &str, at: usize) -> std::ops::Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let at = at.min(chars.len());
+    if !chars.get(at).is_some_and(word) && !(at > 0 && chars.get(at - 1).is_some_and(word)) {
+        return at..at;
+    }
+    let mut a = at;
+    while a > 0 && chars.get(a - 1).is_some_and(word) {
+        a -= 1;
+    }
+    let mut b = at;
+    while chars.get(b).is_some_and(word) {
+        b += 1;
+    }
+    a..b
+}
+
+/// How long a line drawn at `rotation` degrees is along its baseline, from its box in user space:
+/// its width upright or upside down, its height at a quarter turn; `None` at other angles, where
+/// the box doesn't say.
+fn run_length(rect: [f64; 4], rotation: f64) -> Option<f64> {
+    let quarter = (rotation / 90.0).round();
+    if !rotation.is_finite() || (rotation - quarter * 90.0).abs() > 0.5 {
+        return None;
+    }
+    let side = if (quarter as i64).rem_euclid(2) == 0 { rect[2] - rect[0] } else { rect[3] - rect[1] };
+    side.is_finite().then_some(side.max(0.0))
+}
+
 /// The paragraph reads turned on a page turned `turn` degrees clockwise on screen (by more than
 /// half a degree). Text drawn at 90° on a page with `/Rotate 90`, as a landscape page often is,
 /// reads upright.
@@ -1134,19 +1233,21 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
     }
     // How far the page is turned clockwise on screen: its /Rotate and the view's rotation.
     let turn = (info.pages.get(page).map_or(0, |p| p.rotation) + xf.rot) % 360;
-    let upright = ed.source.as_ref().filter(|(b, _)| turned(b, turn)).and_then(|(b, _)| editing_rect(b, turn));
+    // Text that reads turned on screen is edited turned, over itself.
+    let placed = ed.source.as_ref().filter(|(b, _)| turned(b, turn)).and_then(|(b, _)| turned_box(&xf, info, page, b, turn));
     // Text turned in user space but upright on screen (a landscape page's) is edited over its own
     // box, which is as wide on screen as the text is long.
     let user_turned = ed.source.as_ref().filter(|(b, _)| turned(b, 0)).and_then(|(b, _)| editing_rect(b, 0)).map(|(_, along)| along);
-    let source_width = match upright {
-        Some((rect, along)) => {
-            // The upright stand-in can run past the page (a line up the right margin is as long
-            // as the page is tall): slide it back onto the page, its left and top edges first.
-            let r = xf.user_rect(info, ed.page, rect);
-            let dx = (xf.rect.right() - r.right()).min(0.0).max(xf.rect.left() - r.left());
-            let dy = (xf.rect.bottom() - r.bottom()).min(0.0).max(xf.rect.top() - r.top());
-            ed.rect = r.translate(egui::vec2(if dx.is_finite() { dx } else { 0.0 }, if dy.is_finite() { dy } else { 0.0 }));
-            along
+    let source_width = match placed {
+        Some((t, along)) => {
+            ed.rect = t.bounds(Rect::from_min_size(Pos2::ZERO, t.size));
+            ed.max_width = t.size.x;
+            let scale = (t.size.x / along.abs().max(0.01)).max(0.01);
+            ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
+            let source = xf.user_rect(info, page, ed.source_rect);
+            let parts = TurnedParts { background_ready, covered: &covered, outside, hold, source, page: xf.rect };
+            let done = turned_overlay(ctx, view.line_editor.as_mut()?, t, scale, &parts);
+            return finish(view, done);
         }
         None => {
             ed.rect = xf.user_rect(info, ed.page, ed.source_rect);
@@ -1168,14 +1269,14 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
             // An OCR phrase (several stretched words on one scanned line) also grows rightwards.
             let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.lines.len() == 1 || block.invisible);
             let width = if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
-                let job = editor_job(ui, ed, &ed.text, scale, f32::INFINITY);
+                let job = editor_job(ui.ctx(), ed, &ed.text, scale, f32::INFINITY);
                 let natural = ui.fonts_mut(|f| f.layout_job(job)).size().x;
                 natural.max(ed.size * 0.4).min((xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width()))
             } else {
                 ed.rect.width().max(1.0)
             };
             ui.set_width(width);
-            let measured = editor_galley(ui, ed, &ed.text, scale, width);
+            let measured = editor_galley(ui.ctx(), ed, &ed.text, scale, width);
             ed.overflow = ed.has_changes() && (measured.rect.width() > ed.rect.width() + 1.5 || measured.rect.height() > ed.rect.height() + 1.5);
             let visible = Rect::from_min_size(ed.rect.min, measured.rect.size().max(egui::vec2(1.0, 1.0)));
             // Unsupported source programs use an interface fallback whose glyph advances
@@ -1203,8 +1304,9 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
                     if background_ready { if luminance(text_color) < 0.5 { Color32::BLACK } else { Color32::WHITE } } else { caret_color_on(fill) };
                 let rows = 1;
                 let snapshot = ed.clone();
-                let mut layouter =
-                    |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| editor_galley(ui, &snapshot, text.as_str(), scale, wrap_width);
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                    editor_galley(ui.ctx(), &snapshot, text.as_str(), scale, wrap_width)
+                };
                 let output = egui::TextEdit::multiline(&mut ed.text)
                     .id(egui::Id::new("edit-text-line-input"))
                     .font(font.clone())
@@ -1239,18 +1341,211 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
             });
         },
     );
-    match done {
-        Some(apply) => {
-            let ed = view.line_editor.take()?;
-            let style = ed.style();
-            (apply && (ed.text != ed.original || style != cleonpdf_engine::BlockStyle::default())).then_some(Edit::EditTextBlock {
-                page: ed.page,
-                block: ed.block,
-                text: ed.text,
-                style,
-            })
+    finish(view, done)
+}
+
+/// Close the editor when `done` says so, with the edit if it was applied and changed something.
+fn finish(view: &mut DocView, done: Option<bool>) -> Option<Edit> {
+    let apply = done?;
+    let ed = view.line_editor.take()?;
+    let style = ed.style();
+    (apply && (ed.text != ed.original || style != cleonpdf_engine::BlockStyle::default())).then_some(Edit::EditTextBlock {
+        page: ed.page,
+        block: ed.block,
+        text: ed.text,
+        style,
+    })
+}
+
+/// What the turned editor needs from the frame besides the editor itself.
+struct TurnedParts<'a> {
+    background_ready: bool,
+    covered: &'a [Rect],
+    outside: bool,
+    hold: bool,
+    /// The paragraph's own box on screen.
+    source: Rect,
+    /// The page on screen.
+    page: Rect,
+}
+
+/// How far from `p` (inside `r`) the ray along `u` runs before it leaves `r`; 0 when `p` is
+/// outside or `u` has no direction.
+fn ray_exit(r: Rect, p: Pos2, u: Vec2) -> f32 {
+    if !r.contains(p) {
+        return 0.0;
+    }
+    let along = |lo: f32, hi: f32, at: f32, d: f32| {
+        if d > 1e-6 {
+            (hi - at) / d
+        } else if d < -1e-6 {
+            (lo - at) / d
+        } else {
+            f32::INFINITY
         }
-        None => None,
+    };
+    let t = along(r.left(), r.right(), p.x, u.x).min(along(r.top(), r.bottom(), p.y, u.y));
+    if t.is_finite() { t.max(0.0) } else { 0.0 }
+}
+
+/// Edit a paragraph that reads turned on screen in place, turned. egui lays text out upright, so
+/// the text field is kept for typing (and the keyboard, the clipboard and undo) but drawn
+/// invisibly over the paragraph's box, and the draft, the selection and the caret are drawn
+/// turned over the paragraph; clicks and drags are turned back into the upright layout to place
+/// the caret. Returns whether the editor closes, and if so whether the edit is applied.
+fn turned_overlay(ctx: &egui::Context, ed: &mut LineEditor, t: TurnedBox, scale: f32, parts: &TurnedParts) -> Option<bool> {
+    let id = egui::Id::new("edit-text-line-input");
+    let text_color = color32(ed.look.color);
+    let font = editor_font(&ed.look, ed.size);
+    // A single line grows along its baseline as it is retyped, toward the page edge it runs to,
+    // as the rewrite will draw it; a paragraph rewraps at its own length.
+    let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.lines.len() == 1);
+    let width = if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
+        let job = editor_job(ctx, ed, &ed.text, scale, f32::INFINITY);
+        let natural = ctx.fonts_mut(|f| f.layout_job(job).size().x);
+        let start = t.to_screen(egui::vec2(0.0, t.size.y / 2.0));
+        let room = ray_exit(parts.page, start, TurnedBox::turn(Vec2::X, t.angle)) - 36.0 * scale;
+        // A pixel to spare: laid out at exactly its own width, a row can wrap its last word.
+        (natural + 1.0).max(ed.size * 0.4).min(room).max(t.size.x)
+    } else {
+        t.size.x.max(1.0)
+    };
+    // The field covers the whole frame on screen, so a click anywhere on the draft keeps it open.
+    let frame_of = |galley: &egui::Galley| Rect::from_min_size(Pos2::ZERO, galley.rect.size().max(egui::vec2(t.size.x, 1.0)));
+    let bounds = t.bounds(frame_of(&editor_galley(ctx, ed, &ed.text, scale, width)));
+    ed.rect = bounds;
+    let mut done = None;
+    let mut range = None;
+    egui::Area::new(egui::Id::new("edit-text-line")).order(egui::Order::Foreground).fixed_pos(bounds.min).show(ctx, |ui| {
+        // The field takes the keys and keeps the focus while the pointer is on the paragraph,
+        // but none of its own drawing shows.
+        ui.set_opacity(0.0);
+        let snapshot = ed.clone();
+        let mut layouter =
+            |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| editor_galley(ui.ctx(), &snapshot, text.as_str(), scale, wrap_width);
+        let output = egui::TextEdit::multiline(&mut ed.text)
+            .id(id)
+            .font(font.clone())
+            .margin(egui::Margin::ZERO)
+            .layouter(&mut layouter)
+            .frame(egui::Frame::NONE)
+            .desired_width(width)
+            .desired_rows(1)
+            .min_size(bounds.size())
+            .show(ui);
+        range = output.cursor_range;
+        let r = output.response;
+        if r.changed() {
+            ctx.request_repaint();
+        }
+        if ed.focus {
+            r.request_focus();
+            ed.focus = false;
+        }
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let apply = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+        if esc {
+            done = Some(false);
+        } else if apply || (r.lost_focus() && !parts.outside && !parts.hold) {
+            done = Some(true);
+        }
+        let galley = editor_galley(ui.ctx(), ed, &ed.text, scale, width);
+        // The field placed the caret as if the text were upright where it lies; place it where
+        // the pointer is on the turned text instead.
+        let frame = frame_of(&galley);
+        let anchor = id.with("turned-anchor");
+        let (pressed, down, released, double, at) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.button_double_clicked(egui::PointerButton::Primary),
+                i.pointer.interact_pos(),
+            )
+        });
+        let mut chosen = None;
+        if let Some(p) = at {
+            let local = t.to_local(p);
+            let on_text = frame.expand(2.0).contains(local.to_pos2());
+            let here = galley.cursor_from_pos(local).index.0;
+            if double && on_text {
+                let w = word_at(&ed.text, here);
+                chosen = Some((w.start, w.end));
+                ui.data_mut(|d| d.remove::<usize>(anchor));
+            } else if pressed && on_text {
+                chosen = Some((here, here));
+                ui.data_mut(|d| d.insert_temp(anchor, here));
+            } else if (down || released)
+                && let Some(a) = ui.data(|d| d.get_temp::<usize>(anchor))
+            {
+                // Also on release, when the field would place the caret again by itself.
+                chosen = Some((a, here));
+            }
+        }
+        if !down && !released {
+            ui.data_mut(|d| d.remove::<usize>(anchor));
+        }
+        if let Some((a, b)) = chosen {
+            let cursor = |i: usize| egui::text::CCursor::new(i);
+            let picked = egui::text::CCursorRange::two(cursor(a), cursor(b));
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+                state.cursor.set_char_range(Some(picked));
+                state.store(ui.ctx(), id);
+            }
+            range = Some(picked);
+            if pressed {
+                r.request_focus();
+            }
+        }
+        let chars = ed.text.chars().count();
+        let sorted = range.map(|c| {
+            let (a, b) = (c.primary.index.0.min(chars), c.secondary.index.0.min(chars));
+            (a.min(b)..a.max(b), c.primary.index.0.min(chars))
+        });
+        let byte = |index: usize| ed.text.char_indices().nth(index).map_or(ed.text.len(), |(at, _)| at);
+        ed.selection = sorted.as_ref().filter(|(r, _)| !r.is_empty()).map(|(r, _)| byte(r.start)..byte(r.end));
+        let tint = ui.visuals().selection.bg_fill;
+        paint_turned(ui.ctx(), t, &galley, frame, sorted, (text_color, tint, r.has_focus()), parts);
+    });
+    done
+}
+
+/// Draw the turned editor: the cover over the paragraph, its frame, the selection, the draft and
+/// the caret, all turned with the paragraph.
+fn paint_turned(
+    ctx: &egui::Context,
+    t: TurnedBox,
+    galley: &Arc<egui::Galley>,
+    frame: Rect,
+    range: Option<(std::ops::Range<usize>, usize)>,
+    (text_color, tint, focused): (Color32, Color32, bool),
+    parts: &TurnedParts,
+) {
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("edit-text-turned")));
+    let fill = if parts.background_ready { Color32::TRANSPARENT } else { editor_fill(text_color) };
+    // Until the background without the old text is ready, cover the paragraph's own box and the
+    // draft's, so shrinking the text never shows the old copy.
+    if !parts.background_ready {
+        painter.rect_filled(parts.source.expand(1.0), CornerRadius::ZERO, fill);
+        painter.add(egui::Shape::convex_polygon(t.corners(frame.expand(1.0)), fill, Stroke::NONE));
+    }
+    for rect in parts.covered {
+        painter.rect_filled(rect.expand(1.0), CornerRadius::ZERO, COVERS.gamma_multiply(0.25));
+        painter.rect_stroke(rect.expand(1.0), CornerRadius::ZERO, Stroke::new(1.0, COVERS), egui::StrokeKind::Outside);
+    }
+    let outline = if parts.covered.is_empty() { ACCENT } else { COVERS };
+    painter.add(egui::Shape::closed_line(t.corners(frame.expand(2.0)), Stroke::new(1.5, outline)));
+    if let Some((selected, _)) = &range {
+        for r in selection_rects(galley, selected.clone()) {
+            painter.add(egui::Shape::convex_polygon(t.corners(r), tint, Stroke::NONE));
+        }
+    }
+    painter.add(egui::epaint::TextShape::new(t.to_screen(Vec2::ZERO), galley.clone(), text_color).with_angle(t.angle));
+    if focused && let Some((_, caret)) = range {
+        let r = galley.pos_from_cursor(egui::text::CCursor::new(caret));
+        let colour =
+            if parts.background_ready { if luminance(text_color) < 0.5 { Color32::BLACK } else { Color32::WHITE } } else { caret_color_on(fill) };
+        painter.line_segment([t.to_screen(r.left_top().to_vec2()), t.to_screen(r.left_bottom().to_vec2())], Stroke::new(1.5, colour));
     }
 }
 
@@ -1263,6 +1558,48 @@ pub(crate) fn caret_color_on(fill: Color32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_box_maps_points_both_ways() {
+        // Turned a quarter counterclockwise, reading up the screen.
+        let t = TurnedBox { centre: Pos2::new(100.0, 200.0), size: egui::vec2(80.0, 20.0), angle: -std::f32::consts::FRAC_PI_2 };
+        // The upright layout's start (its left middle) is the bottom of the turned box.
+        let start = t.to_screen(egui::vec2(0.0, 10.0));
+        assert!(start.distance(Pos2::new(100.0, 240.0)) < 1e-3, "{start:?}");
+        let end = t.to_screen(egui::vec2(80.0, 10.0));
+        assert!(end.distance(Pos2::new(100.0, 160.0)) < 1e-3, "{end:?}");
+        // The top of the upright text (its ascenders) is on the left.
+        assert!(t.to_screen(egui::vec2(40.0, 0.0)).distance(Pos2::new(90.0, 200.0)) < 1e-3);
+        for p in [Pos2::new(93.0, 171.0), Pos2::new(0.0, 0.0), Pos2::new(-50.0, 1e4)] {
+            assert!(t.to_screen(t.to_local(p)).distance(p) < 1e-2, "round trip of {p:?}");
+        }
+        let b = t.bounds(Rect::from_min_size(Pos2::ZERO, t.size));
+        assert!((b.width() - 20.0).abs() < 1e-3 && (b.height() - 80.0).abs() < 1e-3, "{b:?}");
+        // At 45° the bounds are the turned box's diagonal extent.
+        let d = TurnedBox { angle: std::f32::consts::FRAC_PI_4, ..t };
+        let db = d.bounds(Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 20.0)));
+        assert!((db.width() - 20.0 * std::f32::consts::SQRT_2).abs() < 1e-3, "{db:?}");
+    }
+
+    #[test]
+    fn words_and_selections_in_the_upright_layout() {
+        assert_eq!(word_at("Turned line", 2), 0..6);
+        assert_eq!(word_at("Turned line", 6), 0..6, "just after a word is still the word");
+        assert_eq!(word_at("Turned line", 11), 7..11);
+        assert_eq!(word_at("a  b", 2), 2..2, "between spaces, nothing");
+        assert_eq!(word_at("", 0), 0..0);
+        assert_eq!(word_at("x", 9), 0..1, "past the end clamps");
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.fonts_mut(|f| f.layout_no_wrap("ab\ncd".into(), FontId::monospace(10.0), Color32::BLACK));
+            rects = selection_rects(&galley, 1..4);
+            assert!(selection_rects(&galley, 2..2).is_empty());
+        });
+        out.textures_delta.clear();
+        assert_eq!(rects.len(), 2, "one rectangle per row: {rects:?}");
+        assert!(rects[0].left() > 0.0 && rects[1].left() == 0.0, "{rects:?}");
+    }
 
     #[test]
     fn upright_boxes_grab_their_left_and_right_edges_as_before() {

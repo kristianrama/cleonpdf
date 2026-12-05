@@ -196,8 +196,8 @@ update the numbers.
   structure tags, find and replace in edit mode; vector and object editing; arrange and align.
 - **Evidence:** `edit.text-edit` is partial (font reused or Helvetica substituted); `edit.keep-tags-on-edit` is partial
   (marked content survives every kind of text edit on a synthetic tagged page, not yet checked on real files);
-  `edit.rotated-text-editing` is partial (turned text joins, groups and rewraps along its
-  baseline and keeps its angle; the inline editor is an upright stand-in);
+  `edit.rotated-text-editing` is shipped (turned text joins, groups and rewraps along its
+  baseline, keeps its angle and is edited turned in place; vertical WMode 1 writing is not part of it);
   `edit.rtl-cjk-editing`, `edit.vector-edit`, `edit.edit-object-tool` are planned. Users:
   [#766](https://github.com/storytold/pdfcraft/issues/766) (editing Arabic text),
   [#844](https://github.com/storytold/pdfcraft/issues/844) (several elements now move together on
