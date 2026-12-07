@@ -2533,10 +2533,10 @@ fn edit_turned_line(rotate: u16, text: &str) -> (Harness<'static, CleonPdfApp>, 
 }
 
 #[test]
-fn a_turned_line_is_edited_upright_and_stays_turned() {
+fn a_turned_line_is_edited_turned_and_stays_turned() {
     let (h, shown, _) = edit_turned_line(0, "Edited line");
-    // The editor is as long as the text and as deep as one line, not the tall narrow box.
-    assert!(shown.width() > shown.height() * 2.5, "upright editor, got {shown:?}");
+    // The editor lies over the line, turned with it: the tall narrow box.
+    assert!(shown.height() > shown.width() * 2.5, "turned editor, got {shown:?}");
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
     assert!(r.contains_rect(shown), "the editor stays on the page: {shown:?} in {r:?}");
     let s = h.state();
@@ -4339,4 +4339,52 @@ fn text_reading_upright_on_a_turned_page_rewraps_from_its_screen_edges() {
     assert!(after.rows.len() >= 2, "rewrapped: {after:?}");
     assert!((after.rotation - 90.0).abs() < 0.5);
     assert!((after.rect[1] - before.rect[1]).abs() < 1.5, "{:?} → {:?}", before.rect, after.rect);
+}
+
+#[test]
+fn turned_text_is_edited_turned_in_place() {
+    // A line reading up the page: the editor lies over it, turned, and clicks along the line put
+    // the caret where they land on the turned text.
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = CleonPdfApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("turned.pdf", None, turned_line(0)).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(h.state_mut().execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + (300.0 - y) / 300.0 * r.height());
+    let click = |h: &mut Harness<'static, CleonPdfApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(2);
+    };
+    click(&mut h, at(144.0, 200.0));
+    let shown = h.state().views[0].line_editor.as_ref().expect("the turned line opens for editing").screen_rect();
+    assert!(shown.height() > shown.width() * 2.5, "the editor lies along the line, up the page: {shown:?}");
+    assert!(shown.contains(at(144.0, 200.0)), "over the line itself: {shown:?}");
+    // The line ends at the top of its box (near y 250, 18 pt Helvetica) and starts at the
+    // bottom (y 160). The draft is drawn as long as the line, so the ends match.
+    // (A click on the paragraph's own frame takes hold of the box, so just inside it.)
+    click(&mut h, at(144.0, 247.0));
+    h.event(egui::Event::Text("Z".into()));
+    h.run_steps(2);
+    let typed = h.state().views[0].line_editor.as_ref().expect("still open after a click on the line").text.clone();
+    assert_eq!(typed, "Turned lineZ", "a click at its top end is its end");
+    click(&mut h, at(144.0, 160.5));
+    h.event(egui::Event::Text("Y".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].line_editor.as_ref().expect("still open").text, "YTurned lineZ", "a click at the bottom of the line is its start");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run_steps(4);
+    let s = h.state();
+    let lines = s.session.get(s.views[0].id).unwrap().text_lines(0);
+    // Longer now than the room left above it, it may wrap; its words are the ones typed.
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "), "YTurned lineZ");
+    assert!(lines.iter().all(|l| l.rect[3] - l.rect[1] > l.rect[2] - l.rect[0]), "still runs up the page: {lines:?}");
 }
