@@ -77,6 +77,7 @@ mod autoscroll;
 mod bidi;
 pub mod bulk_fields;
 mod dialogs;
+mod drawn_text;
 mod edit_text_ui;
 mod editing;
 #[cfg(not(target_arch = "wasm32"))]

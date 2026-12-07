@@ -4388,3 +4388,66 @@ fn turned_text_is_edited_turned_in_place() {
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "), "YTurned lineZ");
     assert!(lines.iter().all(|l| l.rect[3] - l.rect[1] > l.rect[2] - l.rect[0]), "still runs up the page: {lines:?}");
 }
+
+#[test]
+fn right_to_left_text_is_typed_and_clicked_in_display_order() {
+    // A Latin line retyped in Hebrew: the draft reads right to left, against the right edge where
+    // the rewrite keeps it, and clicks and the arrow keys go by what is on screen.
+    let content = "BT /F1 12 Tf 20 220 Td (Hello there) Tj ET";
+    let bytes = paragraph_drag_fixture(content, 0, 1);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
+        let mut app = CleonPdfApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("rtl.pdf", None, bytes).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(h.state_mut().execute("edit.edit_text"));
+    h.run_steps(2);
+    let (at, _) = paragraph_drag_points(&h, "Hello there", [0.0, 0.0]);
+    let click = |h: &mut Harness<'static, CleonPdfApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(2);
+    };
+    click(&mut h, at);
+    let source = h.state().views[0].line_editor.as_ref().expect("the line opens for editing").screen_rect();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("שלום עולם".into()));
+    h.run_steps(3);
+    let editor = |h: &Harness<'static, CleonPdfApp>| h.state().views[0].line_editor.clone().expect("still open");
+    let shown = editor(&h).screen_rect();
+    assert!((shown.right() - source.right()).abs() < 2.0, "a right-to-left line keeps its right edge: {shown:?} from {source:?}");
+    // The first letter typed is the rightmost: a click at the right end puts the caret before it.
+    // (Its first line: with a wider Hebrew face the line wraps, as the rewrite would.)
+    click(&mut h, egui::pos2(shown.right() - 2.0, shown.top() + 4.0));
+    h.event(egui::Event::Text("א".into()));
+    h.run_steps(2);
+    assert_eq!(editor(&h).text, "אשלום עולם", "a click at the right end of a right-to-left line is its start");
+    // The left arrow moves toward the end of the text, the way it points on screen.
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(1);
+    h.event(egui::Event::Text("ב".into()));
+    h.run_steps(2);
+    assert_eq!(editor(&h).text, "אשבלום עולם");
+    // A click at the left end is the end of the text.
+    let shown = editor(&h).screen_rect();
+    // (Its last line.)
+    click(&mut h, egui::pos2(shown.left() + 2.0, shown.bottom() - 4.0));
+    h.event(egui::Event::Text("ג".into()));
+    h.run_steps(2);
+    assert_eq!(editor(&h).text, "אשבלום עולםג", "a click at the left end of a right-to-left line is its end");
+    // Writing Hebrew into the PDF needs craft-fonts' Hebrew face (CRAFT_FONTS_DIR).
+    if cleonpdf_fonts::document_hebrew_font(false).is_none() {
+        return;
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run_steps(4);
+    let s = h.state();
+    let lines = s.session.get(s.views[0].id).unwrap().text_lines(0);
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "), "אשבלום עולםג", "read back in typing order");
+}
