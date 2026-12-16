@@ -63,6 +63,9 @@ pub struct TextLine {
     /// The line ends with a word-space-sized advance (the `Tc` or `TJ` number after its last
     /// glyph) that is not a space character: a justifying producer's gap before the next word.
     pub(crate) gap_after: bool,
+    /// Written top to bottom in a vertical (WMode 1) font, a column: its rotation is that of
+    /// text turned a quarter clockwise, but its glyphs stand upright.
+    pub vertical: bool,
 }
 
 impl Shown {
@@ -70,7 +73,8 @@ impl Shown {
     /// and for a matrix that is not finite.
     fn angle(&self) -> f64 {
         let m = self.tm.then(&self.state.ctm).0;
-        let a = m[1].atan2(m[0]).to_degrees();
+        // A vertical run reads down its column: a quarter turn clockwise from its text space's x.
+        let a = m[1].atan2(m[0]).to_degrees() - if self.vertical { 90.0 } else { 0.0 };
         if a.is_finite() && a.abs() >= 0.01 { a } else { 0.0 }
     }
 }
@@ -322,6 +326,8 @@ pub struct TextBlock {
     /// Every line is invisible text (rendering mode 3): an OCR layer over a scanned image, whose
     /// pixels show the words. A rewrite draws the new text visibly (see [`BlockStyle::cover`]).
     pub invisible: bool,
+    /// Its lines are columns of vertical (WMode 1) text, read top to bottom and right to left.
+    pub vertical: bool,
 }
 
 impl TextBlock {
@@ -382,7 +388,7 @@ impl TextLine {
 
     fn rotation(&self) -> f64 {
         let m = Matrix(self.origin.tm).then(&Matrix(self.origin.ctm)).0;
-        m[1].atan2(m[0]).to_degrees()
+        m[1].atan2(m[0]).to_degrees() - if self.vertical { 90.0 } else { 0.0 }
     }
 }
 
@@ -452,6 +458,8 @@ struct Ts {
     font: Option<(Vec<u8>, Rc<Metrics>)>,
     /// The Japanese or Hebrew fallback face the font subsets, when the font is one (see [`is_type3_fallback`]).
     face: Option<String>,
+    /// The font's vertical metrics, when it writes vertically (WMode 1).
+    vertical: Option<Rc<Vertical>>,
     size: f64,
     char_spacing: f64,
     word_spacing: f64,
@@ -607,6 +615,8 @@ struct Shown {
     /// Its `Tc` is negative and the `TJ` numbers give it back inside the words (Quartz italics): the
     /// word gap that is left, in text space.
     taken_back_gap: Option<f64>,
+    /// Written top to bottom in a vertical (WMode 1) font: its "baseline" runs down the column.
+    vertical: bool,
 }
 
 /// The graphics state carried from one of a page's content streams to the next: the streams
@@ -625,6 +635,7 @@ impl Carry {
             fill: Vec::new(),
             font: None,
             face: None,
+            vertical: None,
             size: 0.0,
             char_spacing: 0.0,
             word_spacing: 0.0,
@@ -644,7 +655,7 @@ fn interpret(
     doc: &Document,
     ops: &[Op],
     fonts_res: &Dict,
-    cache: &mut HashMap<Vec<u8>, (Rc<Metrics>, Option<String>)>,
+    cache: &mut HashMap<Vec<u8>, FontEntry>,
     carry: &mut Carry,
     mut invoked: Option<&mut Vec<Invocation>>,
     logical_text: bool,
@@ -727,14 +738,16 @@ fn interpret(
             b"Tf" => {
                 ts.size = op.num(1).unwrap_or(ts.size);
                 if let Some(name) = op.name(0) {
-                    let (m, face) = cache.entry(name.to_vec()).or_insert_with(|| {
+                    let (m, face, vertical) = cache.entry(name.to_vec()).or_insert_with(|| {
                         let dict = fonts_res.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
                         let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
+                        let vertical = dict.as_ref().and_then(|d| vertical_metrics(doc, d)).map(Rc::new);
                         let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
-                        (Rc::new(metrics), face)
+                        (Rc::new(metrics), face, vertical)
                     });
                     ts.font = Some((name.to_vec(), m.clone()));
                     ts.face = face.clone();
+                    ts.vertical = vertical.clone();
                 }
             }
             b"Tc" => ts.char_spacing = op.num(0).unwrap_or(0.0),
@@ -797,6 +810,8 @@ fn interpret(
                 let mut justified = false;
                 // What was left of each gap read as a space, to tell a negative `Tc` the numbers give back.
                 let mut gaps: Vec<f64> = Vec::new();
+                // A vertical run: `x_text` runs down the column, and the box is this wide.
+                let mut widest = 0.0f64;
                 for p in &pieces {
                     match p {
                         Object::String(s) => {
@@ -839,14 +854,22 @@ fn interpret(
                                         accent_at = None;
                                     }
                                 }
-                                let w = m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
-                                x_text += w * ts.scale;
-                                pending = ts.char_spacing * ts.scale;
+                                let spacing = ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
+                                if let Some(v) = &ts.vertical {
+                                    // Down the column by the glyph's vertical advance (§9.7.4.3: no
+                                    // horizontal scaling); its box is as wide as its width.
+                                    x_text += v.advance(code) * ts.size + spacing;
+                                    widest = widest.max(m.width(code) * ts.size);
+                                    pending = ts.char_spacing;
+                                } else {
+                                    x_text += (m.width(code) * ts.size + spacing) * ts.scale;
+                                    pending = ts.char_spacing * ts.scale;
+                                }
                             }
                         }
                         other => {
                             if let Some(n) = other.as_f64() {
-                                let dx = -n / 1000.0 * ts.size * ts.scale;
+                                let dx = -n / 1000.0 * ts.size * if ts.vertical.is_some() { 1.0 } else { ts.scale };
                                 x_text += dx;
                                 pending += dx;
                                 // A large gap inside TJ reads as a space: what is left after the
@@ -866,15 +889,24 @@ fn interpret(
                 let taken_back_gap = (ts.char_spacing < -ts.size * 0.2 && ts.scale > 0.0 && !gaps.is_empty())
                     .then(|| gaps.iter().sum::<f64>() / gaps.len() as f64 / ts.scale)
                     .filter(|gap| gap.is_finite());
-                tm = Matrix([1.0, 0.0, 0.0, 1.0, x_text, 0.0]).then(&tm);
+                let vertical = ts.vertical.is_some();
+                let corners = if vertical {
+                    // A column: down from the pen, half its widest glyph either side (the glyphs'
+                    // origins are their top centres, §9.7.4.3).
+                    tm = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, -x_text]).then(&tm);
+                    let half = if widest > 0.0 { widest / 2.0 } else { ts.size / 2.0 };
+                    [trm0.apply(-half, 0.0), trm0.apply(half, 0.0), trm0.apply(-half, -x_text), trm0.apply(half, -x_text)]
+                } else {
+                    tm = Matrix([1.0, 0.0, 0.0, 1.0, x_text, 0.0]).then(&tm);
+                    // The box: from descent to ascent along the run.
+                    [
+                        trm0.apply(0.0, ts.rise + m.descent * ts.size),
+                        trm0.apply(x_text, ts.rise + m.descent * ts.size),
+                        trm0.apply(0.0, ts.rise + m.ascent * ts.size),
+                        trm0.apply(x_text, ts.rise + m.ascent * ts.size),
+                    ]
+                };
                 let end = tm.then(&ts.ctm).apply(0.0, ts.rise);
-                // The box: from descent to ascent along the run.
-                let corners = [
-                    trm0.apply(0.0, ts.rise + m.descent * ts.size),
-                    trm0.apply(x_text, ts.rise + m.descent * ts.size),
-                    trm0.apply(0.0, ts.rise + m.ascent * ts.size),
-                    trm0.apply(x_text, ts.rise + m.ascent * ts.size),
-                ];
                 let rect = corners
                     .iter()
                     .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
@@ -889,7 +921,11 @@ fn interpret(
                     extra_ops: Vec::new(),
                     glyph_count,
                     advance: x_text,
-                    tm: Matrix([tm.0[0], tm.0[1], tm.0[2], tm.0[3], tm.0[4] - x_text * tm.0[0], tm.0[5] - x_text * tm.0[1]]),
+                    tm: if vertical {
+                        Matrix([tm.0[0], tm.0[1], tm.0[2], tm.0[3], tm.0[4] + x_text * tm.0[2], tm.0[5] + x_text * tm.0[3]])
+                    } else {
+                        Matrix([tm.0[0], tm.0[1], tm.0[2], tm.0[3], tm.0[4] - x_text * tm.0[0], tm.0[5] - x_text * tm.0[1]])
+                    },
                     state: ts.clone(),
                     tlm,
                     bt_op: at_bt.0,
@@ -915,6 +951,7 @@ fn interpret(
                     gap_after,
                     justified,
                     taken_back_gap,
+                    vertical,
                 });
             }
             _ => {}
@@ -1003,6 +1040,7 @@ pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditErro
                 logical_order: s.logical_order,
                 actual_text: s.actual_text,
                 gap_after: s.gap_after,
+                vertical: s.vertical,
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
                     tm: s.tm.0,
@@ -1140,6 +1178,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<(usize, f64, f64, f64)
             logical_order: s.logical_order,
             actual_text: s.actual_text,
             gap_after: s.gap_after,
+            vertical: s.vertical,
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {
                 tm: s.tm.0,
@@ -2065,6 +2104,9 @@ pub(crate) fn rewrite_block_with_limit(
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     let members: Vec<&TextLine> = b.lines.iter().map(|i| &lines[*i]).collect();
     let first = members.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    if members.iter().any(|l| l.vertical) {
+        return Err(EditError::Invalid("vertical (top-to-bottom) text can't be edited yet".into()));
+    }
     let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
@@ -2466,6 +2508,84 @@ pub(crate) fn selectable_blocks(
                 .any(|l| streams.get(l.stream).and_then(|(o, _)| o.as_ref()).is_some_and(|r| excluded.contains(&r)))
         })
         .collect())
+}
+
+/// A font's entry in the page's font cache: metrics, the fallback face it subsets, and its
+/// vertical metrics when it writes vertically.
+type FontEntry = (Rc<Metrics>, Option<String>, Option<Rc<Vertical>>);
+
+/// A vertical (WMode 1) font's advances down the column (§9.7.4.3), in text space per unit of
+/// font size: positive is down. From `/W2` by CID when the encoding is `Identity-V` (code = CID),
+/// else the `/DW2` default (1, a full em, when it has none).
+#[derive(Debug, PartialEq)]
+struct Vertical {
+    default: f64,
+    by_cid: HashMap<u32, f64>,
+}
+
+impl Vertical {
+    fn advance(&self, code: u32) -> f64 {
+        self.by_cid.get(&code).copied().unwrap_or(self.default)
+    }
+}
+
+/// Most `/W2` entries read: a full CJK font has about 20 000 CIDs.
+const MAX_W2: usize = 65_536;
+
+/// The vertical metrics of `font`, when it writes vertically (an `Identity-V` encoding or a CMap
+/// with `/WMode 1`); `None` for a horizontal font or an encoding that can't be read.
+fn vertical_metrics(doc: &Document, font: &Dict) -> Option<Vertical> {
+    if !vertical_encoding(doc, font).unwrap_or(false) {
+        return None;
+    }
+    let descendant = font
+        .get(b"DescendantFonts")
+        .map(|d| doc.resolve(d))
+        .and_then(|d| d.as_array().and_then(|a| a.first()).and_then(|f| doc.resolve(f).as_dict().cloned()))
+        .unwrap_or_default();
+    // W2's w1y is in glyph units, negative down.
+    let units = |w1y: f64| if w1y.is_finite() { -w1y / 1000.0 } else { 1.0 };
+    let default = descendant
+        .get(b"DW2")
+        .map(|d| doc.resolve(d))
+        .and_then(|d| d.as_array().and_then(|a| a.get(1)).and_then(|w| doc.resolve(w).as_f64()))
+        .map_or(1.0, units);
+    let identity = font.get(b"Encoding").map(|e| doc.resolve(e)).is_some_and(|e| e.as_name() == Some(b"Identity-V".as_slice()));
+    let mut by_cid = HashMap::new();
+    if identity && let Some(w2) = descendant.get(b"W2").map(|w| doc.resolve(w)).and_then(|w| w.as_array().cloned()) {
+        let num = |o: Option<&Object>| o.map(|o| doc.resolve(o)).and_then(|o| o.as_f64());
+        let cid = |o: Option<&Object>| num(o).filter(|f| *f >= 0.0 && *f <= f64::from(u32::MAX)).map(|f| f as u32);
+        let mut i = 0usize;
+        while i < w2.len() && by_cid.len() < MAX_W2 {
+            let Some(first) = cid(w2.get(i)) else { break };
+            let next = w2.get(i.saturating_add(1)).map(|o| doc.resolve(o));
+            match next.as_deref() {
+                // c [w1y vx vy w1y vx vy ...]
+                Some(Object::Array(each)) => {
+                    for (k, triple) in each.chunks(3).enumerate().take(MAX_W2) {
+                        if let (Some(w1y), Ok(k)) = (num(triple.first()), u32::try_from(k)) {
+                            by_cid.insert(first.saturating_add(k), units(w1y));
+                        }
+                    }
+                    i = i.saturating_add(2);
+                }
+                // cfirst clast w1y vx vy
+                Some(_) => {
+                    if let (Some(last), Some(w1y)) = (cid(w2.get(i.saturating_add(1))), num(w2.get(i.saturating_add(2)))) {
+                        let mut c = first;
+                        while c <= last && by_cid.len() < MAX_W2 {
+                            by_cid.insert(c, units(w1y));
+                            let Some(next) = c.checked_add(1) else { break };
+                            c = next;
+                        }
+                    }
+                    i = i.saturating_add(5);
+                }
+                None => break,
+            }
+        }
+    }
+    Some(Vertical { default, by_cid })
 }
 
 /// Detect vertical CMaps before moving horizontal text. A broken/cyclic embedded CMap is

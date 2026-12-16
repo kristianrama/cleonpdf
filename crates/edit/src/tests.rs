@@ -4224,3 +4224,63 @@ fn edit_text_writes_arabic_shaped_and_reads_it_back() {
     let lines = text::text_lines(&doc, 0).unwrap();
     assert!(lines.iter().all(|l| !l.text.contains("Hello")), "{lines:?}");
 }
+
+/// A page of vertical Japanese: an `Identity-V` Type 0 font (no font program: the reader needs
+/// only its metrics and ToUnicode), `w2` its `/W2` (empty for the `/DW2` default).
+fn vertical_page(content: &str, w2: &str) -> Document {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+         1 begincodespacerange <0000> <FFFF> endcodespacerange 7 beginbfchar \
+         <0001> <65E5> <0002> <672C> <0003> <8A9E> <0004> <7E26> <0005> <66F8> <0006> <304D> <0007> <3002> \
+         endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", content),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Mincho /Encoding /Identity-V /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>",
+        &stream("", cmap),
+        &format!(
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /ABCDEF+Mincho /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> /DW 1000 {w2} >>"
+        ),
+    ])
+}
+
+/// Vertical (WMode 1) text reads as columns: each column top to bottom is one line, as tall as
+/// it runs and one em wide around its pen, and the columns of a paragraph go right to left.
+#[test]
+fn vertical_japanese_reads_as_columns_right_to_left() {
+    let content = "BT /F1 20 Tf 1 0 0 1 400 700 Tm <000100020003> Tj 1 0 0 1 375 700 Tm <0004000500060007> Tj ET";
+    let doc = vertical_page(content, "");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["日本語", "縦書き。"], "{lines:?}");
+    for l in &lines {
+        assert!(l.vertical, "{l:?}");
+    }
+    // The first column: 3 em down from y 700, 1 em wide centred on x 400.
+    let r = lines[0].rect;
+    assert!((r[0] - 390.0).abs() < 0.01 && (r[2] - 410.0).abs() < 0.01, "{r:?}");
+    assert!((r[3] - 700.0).abs() < 0.01 && (r[1] - 640.0).abs() < 0.01, "{r:?}");
+    assert!((lines[1].rect[1] - 620.0).abs() < 0.01, "four ems down: {:?}", lines[1].rect);
+    // One paragraph, right column first, turned a quarter clockwise.
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert!((blocks[0].rotation + 90.0).abs() < 0.5, "{}", blocks[0].rotation);
+    assert!(blocks[0].text.starts_with("日本語") && blocks[0].text.ends_with("縦書き。"), "{:?}", blocks[0].text);
+    assert!(blocks[0].vertical);
+    // Not editable yet: refused, nothing written.
+    let mut edited = doc.clone();
+    let before = page_content_bytes(&edited, 0);
+    let refused = text::replace_block(&mut edited, 0, 0, "日本");
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("vertical")), "{refused:?}");
+    assert_eq!(page_content_bytes(&edited, 0), before);
+    // /W2 gives a glyph its own advance: the full stop takes half an em.
+    let doc = vertical_page(content, "/W2 [7 [-500 500 880]]");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!((lines[1].rect[1] - 630.0).abs() < 0.01, "3.5 ems down: {:?}", lines[1].rect);
+    // The same codes in Identity-H stay one horizontal line each.
+    let mut h = vertical_page(content, "");
+    h.update_dict(cleonpdf_cos::ObjRef::new(5, 0), |d| d.set(b"Encoding".to_vec(), Object::name("Identity-H"))).unwrap();
+    for l in text::text_lines(&h, 0).unwrap() {
+        assert!(!l.vertical && l.rect[2] - l.rect[0] > l.rect[3] - l.rect[1], "{l:?}");
+    }
+}
