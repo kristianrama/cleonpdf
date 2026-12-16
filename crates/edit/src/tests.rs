@@ -4173,3 +4173,54 @@ fn a_turned_paragraph_wraps_along_its_baseline() {
     assert!((2..=3).contains(&lines.len()), "{:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
     assert!(lines.iter().all(|l| l.text.split(' ').count() > 1), "rows of several words: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
 }
+
+/// Edit text writes Arabic back shaped: a Latin paragraph retyped in Arabic is drawn with Type 3
+/// fonts from the craft-fonts Arabic face (joined letters, in display order), reads back in typing
+/// order, keeps its right edge and is right-aligned. Without the face it says so and changes
+/// nothing; Arabic mixed with Hebrew is refused.
+#[test]
+fn edit_text_writes_arabic_shaped_and_reads_it_back() {
+    let mut doc = text_page("BT /F1 12 Tf 300 700 Td (Hello there) Tj ET");
+    let before = page_content_bytes(&doc, 0);
+    let mixed = text::replace_block(&mut doc, 0, 0, "مرحبا שלום");
+    assert!(matches!(&mixed, Err(EditError::Invalid(m)) if m.contains("Hebrew and Arabic")), "{mixed:?}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+    let typed = "مرحبا بالعالم PDF 12";
+    let edit = text::replace_block(&mut doc, 0, 0, typed);
+    if cleonpdf_fonts::document_arabic_font().is_none() {
+        assert!(matches!(&edit, Err(EditError::Invalid(m)) if m.contains("CRAFT_FONTS_DIR")), "{edit:?}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "nothing is written without the face");
+        eprintln!("built without a craft-fonts Arab face: the shaped path is checked with CRAFT_FONTS_DIR");
+        return;
+    }
+    let edit = edit.unwrap();
+    assert!(edit.substituted.as_deref().is_some_and(|s| s.ends_with("Type3")), "{edit:?}");
+    let old_right = 300.0 + cleonpdf_fonts::Std14::Helvetica.text_width("Hello there", 12.0);
+    for doc in [&doc, &reopen(&doc)] {
+        let blocks = text::text_blocks(doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert_eq!(blocks[0].text, typed, "read back in typing order");
+        // A single right-to-left line keeps its right edge as it grows to the left.
+        assert!((blocks[0].rect[2] - old_right).abs() < 1.5, "right edge {} vs {old_right}", blocks[0].rect[2]);
+        assert!(blocks[0].rect[0] < 300.0, "grew to the left: {:?}", blocks[0].rect);
+    }
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("/PCAr") && content.contains("/ActualText"), "{content}");
+    // Shaped: the face's joining forms, not one isolated letter per character. Each cluster is a
+    // glyph of the Type 3 font; its ToUnicode gives the letter back.
+    let p = &cleonpdf_model::pages(&doc)[0];
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let arabic: Vec<_> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCAr")).map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone()).collect();
+    assert_eq!(arabic.len(), 1);
+    let mapped = String::from_utf8_lossy(&stream_bytes(&doc, arabic[0].get(b"ToUnicode").unwrap()).unwrap()).into_owned();
+    for letter in ["0645", "0631", "062D", "0628", "0627", "0644", "0639"] {
+        assert!(mapped.contains(&format!("<{letter}>")), "{letter} in {mapped}");
+    }
+    // ب at the start of بالعالم and inside مرحبا join differently: two different glyphs.
+    let ba_glyphs = mapped.matches("<0628>").count();
+    assert!(ba_glyphs >= 2, "the two ب take two forms: {mapped}");
+    // The whole page is drawn: the reader finds nothing but the new paragraph.
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.iter().all(|l| !l.text.contains("Hello")), "{lines:?}");
+}
