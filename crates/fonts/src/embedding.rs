@@ -143,6 +143,35 @@ pub fn embed_mapping(
     family: &str,
     mappings: &[(String, skrifa::GlyphId)],
 ) -> Result<String, String> {
+    embed_glyphs(doc, fonts, bytes, family, mappings, None)
+}
+
+/// [`embed_mapping`] for text written top to bottom (WMode 1, §9.7.4.3): an `Identity-V`
+/// encoding (a CMap with `/WMode 1` for a CFF face), and each CID's advance down the column
+/// (`advances`, em units, one per mapping) in `/W2`, the glyph's origin at its top centre.
+pub fn embed_mapping_vertical(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    family: &str,
+    mappings: &[(String, u32)],
+    advances: &[f64],
+) -> Result<String, String> {
+    if advances.len() != mappings.len() || advances.iter().any(|a| !a.is_finite() || !(0.0..=16.0).contains(a)) {
+        return Err("the vertical advances don't match the glyphs".into());
+    }
+    let mappings: Vec<(String, skrifa::GlyphId)> = mappings.iter().map(|(text, glyph)| (text.clone(), skrifa::GlyphId::new(*glyph))).collect();
+    embed_glyphs(doc, fonts, bytes, family, &mappings, Some(advances))
+}
+
+fn embed_glyphs(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    family: &str,
+    mappings: &[(String, skrifa::GlyphId)],
+    vertical: Option<&[f64]>,
+) -> Result<String, String> {
     validate(bytes)?;
     if mappings.len() > 65_534 || mappings.iter().any(|(s, _)| s.len() > 4096) {
         return Err("shaped font mapping exceeds its budget".into());
@@ -157,6 +186,8 @@ pub fn embed_mapping(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /PCGlyphs def\n/CMapType 1 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
     );
     let mut cff_widths = std::collections::BTreeMap::new();
+    // Vertical metrics: [CID or GID, [w1y vx vy]] for /W2.
+    let mut vertical_metrics: Vec<Object> = Vec::new();
     let mut gids = vec![0, 0];
     let mut widths = Vec::with_capacity(mappings.len());
     let mut cmap = String::from(
@@ -177,6 +208,13 @@ pub fn embed_mapping(
             }
             gids.extend_from_slice(&glyph.to_be_bytes());
             widths.push(Object::Real(width));
+            if let Some(advances) = vertical {
+                let index = chunk_index.saturating_mul(100).saturating_add(offset);
+                let down = advances.get(index).copied().unwrap_or(1.0);
+                let key = if cff { i64::from(glyph) } else { i64::from(cid) };
+                vertical_metrics.push(Object::Int(key));
+                vertical_metrics.push(Object::Array(vec![Object::Real(-down * 1000.0), Object::Real(width / 2.0), Object::Real(880.0)]));
+            }
             cff_widths.insert(glyph, width);
             let _ = writeln!(cid_encoding, "<{cid:04X}> {glyph}");
             let hex: String = unicode.encode_utf16().map(|u| format!("{u:04X}")).collect();
@@ -186,6 +224,9 @@ pub fn embed_mapping(
         cid_encoding.push_str("endcidchar\n");
     }
     cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    if vertical.is_some() {
+        cid_encoding.push_str("/WMode 1 def\n");
+    }
     cid_encoding.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     let name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
     if name.is_empty() || name.len() > 128 {
@@ -241,12 +282,27 @@ pub fn embed_mapping(
         cid.set(b"CIDToGIDMap".to_vec(), stream(doc, gids));
         cid.set(b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Array(widths)]));
     }
+    if vertical.is_some() {
+        cid.set(b"DW2".to_vec(), Object::Array(vec![Object::Int(880), Object::Int(-1000)]));
+        cid.set(b"W2".to_vec(), Object::Array(vertical_metrics));
+    }
     let descendant = Object::Ref(doc.add(Object::Dict(cid)));
     let mut top = Dict::new();
     top.set(b"Type".to_vec(), Object::name("Font"));
     top.set(b"Subtype".to_vec(), Object::name("Type0"));
     top.set(b"BaseFont".to_vec(), Object::name(&name));
-    top.set(b"Encoding".to_vec(), if cff { stream(doc, cid_encoding.into_bytes()) } else { Object::name("Identity-H") });
+    let encoding = match (cff, vertical.is_some()) {
+        (true, false) => stream(doc, cid_encoding.into_bytes()),
+        (true, true) => {
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("CMap"));
+            d.set(b"WMode".to_vec(), Object::Int(1));
+            Object::Ref(doc.add(Object::Stream(Stream::from_raw(d, cid_encoding.into_bytes()))))
+        }
+        (false, false) => Object::name("Identity-H"),
+        (false, true) => Object::name("Identity-V"),
+    };
+    top.set(b"Encoding".to_vec(), encoding);
     top.set(b"DescendantFonts".to_vec(), Object::Array(vec![descendant]));
     top.set(b"ToUnicode".to_vec(), stream(doc, cmap.into_bytes()));
     let mut index = 0usize;

@@ -119,6 +119,9 @@ pub struct LineEditor {
     /// The original PDF rectangle, in user space. It is converted again each frame so the editor
     /// stays attached while the page is zoomed, scrolled, or rotated.
     source_rect: [f32; 4],
+    /// For vertical text, set each frame: the columns' spacing and the paragraph's width on
+    /// screen.
+    columns: Option<(f32, f32)>,
     multiline: bool,
     source: Option<(cleonpdf_engine::TextBlock, Vec<cleonpdf_engine::TextLine>)>,
     pub(crate) fonts: BTreeMap<String, String>,
@@ -187,6 +190,12 @@ impl LineEditor {
     /// Extra width permitted by the editor. Source containers now remain fixed.
     pub fn growth(&self) -> Option<f32> {
         (self.max_width > self.rect.width()).then_some(self.max_width)
+    }
+
+    /// Whether the editor draws its text in vertical columns: upright characters top to bottom,
+    /// the columns right to left (not text turned on its side).
+    pub fn in_columns(&self) -> bool {
+        self.columns.is_some()
     }
 
     /// Where the editor is on screen: for a paragraph that reads turned, the screen box around
@@ -426,7 +435,7 @@ fn width_handles(b: Rect, u: Vec2) -> [Rect; 2] {
 /// The end of `b` that `p` grabs, for a baseline running along `u`: anywhere across the box,
 /// within reach of where the baseline leaves it. A short box keeps its middle for moving.
 fn edge_at(b: Rect, u: Vec2, p: Pos2) -> Option<Grip> {
-    if !b.expand(EDGE_REACH).contains(p) {
+    if u == Vec2::ZERO || !b.expand(EDGE_REACH).contains(p) {
         return None;
     }
     let half = half_length(b, u);
@@ -753,9 +762,13 @@ pub(crate) fn page_input(
     }
     // Each paragraph's handles sit where its own baseline leaves its box on screen, so turned
     // text (or text on a turned page) rewraps along the way it reads.
-    let dirs: Vec<Vec2> = lines.iter().map(|l| baseline_dir(xf, info, page, l)).collect();
+    // Vertical text has no rewrap handles (its column length can't be chosen yet): no direction.
+    let dirs: Vec<Vec2> = lines.iter().map(|l| if l.vertical { Vec2::ZERO } else { baseline_dir(xf, info, page, l) }).collect();
     let dir = |i: usize| dirs.get(i).copied().unwrap_or(Vec2::X);
     let draw_handles = |b: Rect, u: Vec2| {
+        if u == Vec2::ZERO {
+            return;
+        }
         for h in width_handles(b, u) {
             painter.rect(h, CornerRadius::same(2), Color32::WHITE, Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
         }
@@ -862,6 +875,7 @@ pub(crate) fn page_input(
             original: text,
             rect: boxes[hit],
             source_rect: l.rect.map(|v| v as f32),
+            columns: None,
             multiline: l.rows.len() > 1,
             source: Some((l.clone(), source_lines)),
             fonts: install_source_fonts(ui.ctx(), doc, page),
@@ -1233,6 +1247,25 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
     }
     // How far the page is turned clockwise on screen: its /Rotate and the view's rotation.
     let turn = (info.pages.get(page).map_or(0, |p| p.rotation) + xf.rot) % 360;
+    // Vertical text is edited in its columns, upright, over itself.
+    if let Some((b, source_lines)) = ed.source.as_ref().filter(|(b, _)| b.vertical) {
+        let r = xf.user_rect(info, page, ed.source_rect);
+        let (lw, lh) = (ed.source_rect[2] - ed.source_rect[0], ed.source_rect[3] - ed.source_rect[1]);
+        // Screen pixels per point (the larger axis: the page may be turned a quarter).
+        let scale = (r.width().max(r.height()) / lw.max(lh).max(0.01)).max(0.01);
+        ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
+        let pitch = match source_lines.get(b.lines.first().copied().unwrap_or(0)).zip(b.lines.get(1).and_then(|i| source_lines.get(*i))) {
+            Some((a, c)) => ((a.baseline()[0] - c.baseline()[0]).abs() as f32 * scale).max(ed.size * 0.5),
+            None => ed.size * 1.5,
+        };
+        ed.columns = Some((pitch, r.width()));
+        // A single column grows down to the page's margin; a paragraph keeps its columns' length.
+        let length = if b.lines.len() == 1 && ed.has_changes() { (xf.rect.bottom() - r.top() - 36.0 * scale).max(r.height()) } else { r.height() };
+        let t = TurnedBox { centre: r.center(), size: r.size().max(egui::vec2(1.0, 1.0)), angle: 0.0 };
+        let parts = TurnedParts { background_ready, covered: &covered, outside, hold, source: r, page: xf.rect };
+        let done = drawn_overlay(ctx, view.line_editor.as_mut()?, t, scale, &parts, Growth::Columns(length));
+        return finish(view, done);
+    }
     // Text that reads turned on screen is edited turned, over itself.
     let placed = ed.source.as_ref().filter(|(b, _)| turned(b, turn)).and_then(|(b, _)| turned_box(&xf, info, page, b, turn));
     // Text turned in user space but upright on screen (a landscape page's) is edited over its own
@@ -1246,7 +1279,7 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
             ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
             let source = xf.user_rect(info, page, ed.source_rect);
             let parts = TurnedParts { background_ready, covered: &covered, outside, hold, source, page: xf.rect };
-            let done = drawn_overlay(ctx, view.line_editor.as_mut()?, t, scale, &parts, false);
+            let done = drawn_overlay(ctx, view.line_editor.as_mut()?, t, scale, &parts, Growth::Along { end_anchored: false });
             return finish(view, done);
         }
         None => {
@@ -1263,7 +1296,7 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
         let t = TurnedBox { centre: ed.rect.center(), size: ed.rect.size().max(egui::vec2(1.0, 1.0)), angle: 0.0 };
         let parts = TurnedParts { background_ready, covered: &covered, outside, hold, source: ed.rect, page: xf.rect };
         let end_anchored = crate::drawn_text::rtl_base(&ed.text);
-        let done = drawn_overlay(ctx, view.line_editor.as_mut()?, t, scale, &parts, end_anchored);
+        let done = drawn_overlay(ctx, view.line_editor.as_mut()?, t, scale, &parts, Growth::Along { end_anchored });
         return finish(view, done);
     }
     let font = editor_font(&ed.look, ed.size);
@@ -1366,6 +1399,16 @@ fn finish(view: &mut DocView, done: Option<bool>) -> Option<Edit> {
     })
 }
 
+/// How the drawn editor's box grows as its text is retyped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Growth {
+    /// Along the baseline: a single line grows from its start, or from its end when
+    /// `end_anchored` (a right-to-left line keeps its right edge).
+    Along { end_anchored: bool },
+    /// In columns this long (vertical text), new columns to the left.
+    Columns(f32),
+}
+
 /// What the turned editor needs from the frame besides the editor itself.
 struct TurnedParts<'a> {
     background_ready: bool,
@@ -1402,6 +1445,7 @@ fn ray_exit(r: Rect, p: Pos2, u: Vec2) -> f32 {
 enum Drawn {
     Galley(Arc<egui::Galley>),
     Bidi(crate::drawn_text::Layout),
+    Columns(crate::drawn_text::Columns),
 }
 
 impl Drawn {
@@ -1409,6 +1453,7 @@ impl Drawn {
         match self {
             Drawn::Galley(g) => g.rect.size(),
             Drawn::Bidi(l) => l.size,
+            Drawn::Columns(c) => c.size,
         }
     }
 
@@ -1416,6 +1461,7 @@ impl Drawn {
         match self {
             Drawn::Galley(g) => g.cursor_from_pos(local).index.0,
             Drawn::Bidi(l) => l.index_at(local.to_pos2()),
+            Drawn::Columns(c) => c.index_at(local.to_pos2()),
         }
     }
 
@@ -1426,6 +1472,7 @@ impl Drawn {
                 [r.left_top(), r.left_bottom()]
             }
             Drawn::Bidi(l) => l.caret(index),
+            Drawn::Columns(c) => c.caret(index),
         }
     }
 
@@ -1433,6 +1480,7 @@ impl Drawn {
         match self {
             Drawn::Galley(g) => selection_rects(g, range),
             Drawn::Bidi(l) => l.selection(range),
+            Drawn::Columns(c) => c.selection(range),
         }
     }
 
@@ -1449,6 +1497,16 @@ impl Drawn {
                     }
                 }
             }
+            Drawn::Columns(c) => {
+                for (_, _, cells) in &c.columns {
+                    for cell in cells {
+                        // Each character upright, centred in its cell.
+                        let x = cell.rect.center().x - cell.galley.size().x / 2.0;
+                        let at = t.to_screen(egui::vec2(x, cell.rect.top()));
+                        painter.add(egui::epaint::TextShape::new(at, cell.galley.clone(), color).with_angle(t.angle));
+                    }
+                }
+            }
         }
     }
 }
@@ -1456,6 +1514,11 @@ impl Drawn {
 /// Lay `text` out for the drawn editor at `width`: in display order when it holds right-to-left
 /// script (in the font of its first span), else as the field does.
 fn drawn_layout(ctx: &egui::Context, ed: &LineEditor, text: &str, scale: f32, width: f32) -> Drawn {
+    if let Some((pitch, min_width)) = ed.columns {
+        // Vertical text: `width` is how long a column runs.
+        let format = egui::TextFormat { font_id: editor_font(&ed.look, ed.size), color: color32(ed.look.color), ..Default::default() };
+        return Drawn::Columns(crate::drawn_text::columns(ctx, text, &format, width, pitch, min_width));
+    }
     if !crate::drawn_text::has_rtl(text) {
         return Drawn::Galley(editor_galley(ctx, ed, text, scale, width));
     }
@@ -1476,14 +1539,17 @@ fn drawn_layout(ctx: &egui::Context, ed: &LineEditor, text: &str, scale: f32, wi
 /// to place the caret. `end_anchored`: a single line grows from its end backwards (a
 /// right-to-left line keeps its right edge), else from its start. Returns whether the editor
 /// closes, and if so whether the edit is applied.
-fn drawn_overlay(ctx: &egui::Context, ed: &mut LineEditor, t: TurnedBox, scale: f32, parts: &TurnedParts, end_anchored: bool) -> Option<bool> {
+fn drawn_overlay(ctx: &egui::Context, ed: &mut LineEditor, t: TurnedBox, scale: f32, parts: &TurnedParts, growth: Growth) -> Option<bool> {
     let id = egui::Id::new("edit-text-line-input");
     let text_color = color32(ed.look.color);
     let font = editor_font(&ed.look, ed.size);
     // A single line grows along its baseline as it is retyped, toward the page edge it runs to,
     // as the rewrite will draw it; a paragraph rewraps at its own length.
     let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.lines.len() == 1);
-    let width = if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
+    let end_anchored = matches!(growth, Growth::Along { end_anchored: true });
+    let width = if let Growth::Columns(length) = growth {
+        length
+    } else if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
         let natural = drawn_layout(ctx, ed, &ed.text, scale, f32::INFINITY).size().x;
         let (start, way) = if end_anchored { (egui::vec2(t.size.x, t.size.y / 2.0), -Vec2::X) } else { (egui::vec2(0.0, t.size.y / 2.0), Vec2::X) };
         let room = ray_exit(parts.page, t.to_screen(start), TurnedBox::turn(way, t.angle)) - 36.0 * scale;
@@ -1492,8 +1558,13 @@ fn drawn_overlay(ctx: &egui::Context, ed: &mut LineEditor, t: TurnedBox, scale: 
     } else {
         t.size.x.max(1.0)
     };
-    // The box grows from the end it is anchored at; its top stays.
-    let t = {
+    // The box grows from the end it is anchored at; its top stays. Columns grow to the left of
+    // the first one, which stays where it was.
+    let t = if matches!(growth, Growth::Columns(_)) {
+        let size = drawn_layout(ctx, ed, &ed.text, scale, width).size().max(t.size);
+        let top_right = t.to_screen(egui::vec2(t.size.x, 0.0));
+        TurnedBox { centre: top_right + egui::vec2(-size.x / 2.0, size.y / 2.0), size, angle: t.angle }
+    } else {
         let along = if end_anchored { t.size.x - width / 2.0 } else { width / 2.0 };
         TurnedBox { centre: t.to_screen(egui::vec2(along, t.size.y / 2.0)), size: egui::vec2(width, t.size.y), angle: t.angle }
     };
@@ -1766,6 +1837,7 @@ mod tests {
             original: block.text.clone(),
             rect: Rect::NOTHING,
             source_rect: block.rect.map(|v| v as f32),
+            columns: None,
             multiline: block.rows.len() > 1,
             source: None,
             fonts: BTreeMap::new(),

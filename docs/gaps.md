@@ -197,7 +197,8 @@ update the numbers.
 - **Evidence:** `edit.text-edit` is partial (font reused or Helvetica substituted); `edit.keep-tags-on-edit` is partial
   (marked content survives every kind of text edit on a synthetic tagged page, not yet checked on real files);
   `edit.rotated-text-editing` is shipped (turned text joins, groups and rewraps along its
-  baseline, keeps its angle and is edited turned in place; vertical WMode 1 writing is not part of it);
+  baseline, keeps its angle and is edited turned in place; vertical WMode 1 text is read, edited and written
+  back in columns under `edit.rtl-cjk-editing`);
   `edit.rtl-cjk-editing`, `edit.vector-edit`, `edit.edit-object-tool` are planned. Users:
   [#766](https://github.com/storytold/pdfcraft/issues/766) (editing Arabic text),
   [#844](https://github.com/storytold/pdfcraft/issues/844) (several elements now move together on

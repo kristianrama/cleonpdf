@@ -250,3 +250,52 @@ mod thai_tests {
         assert_eq!(shaped_glyph(ShapedScript::Thai, u32::MAX).map(|_| ()), Err(GlyphError::Missing));
     }
 }
+
+/// One glyph of text shaped to be written top to bottom: the characters it shows (in logical
+/// order), its glyph id (the face's vertical form where it has one, such as a turned bracket or a
+/// full stop moved to the top right) and its advance down the column, in em units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerticalGlyph {
+    pub text: String,
+    pub glyph: u32,
+    pub advance: f64,
+}
+
+/// Shape `text` (no line breaks) top to bottom with the font in `bytes`: OpenType vertical
+/// forms (`vert`/`vrt2`) and each glyph's vertical advance (`vmtx`, a full em without one).
+/// `Err` when the font can't be read or lacks a character.
+pub fn shape_vertical(bytes: &[u8], text: &str) -> Result<Vec<VerticalGlyph>, String> {
+    let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
+    let data = ShaperData::new(&font);
+    let shaper = data.shaper(&font).build();
+    let scale = 1.0 / f64::from(shaper.units_per_em().max(1));
+    let mut buffer = UnicodeBuffer::new();
+    buffer.push_str(text);
+    buffer.guess_segment_properties();
+    buffer.set_direction(Direction::TopToBottom);
+    buffer.set_cluster_level(BufferClusterLevel::Characters);
+    let shaped = shaper.shape(buffer, ShapeOptions::new());
+    let mut starts: Vec<usize> = shaped.glyph_infos().iter().map(|g| g.cluster as usize).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut out: Vec<VerticalGlyph> = Vec::new();
+    let mut last_start = None;
+    for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+        let start = info.cluster as usize;
+        if info.glyph_id == 0 {
+            let c = text.get(start..).and_then(|s| s.chars().next()).unwrap_or('?');
+            return Err(format!("the Japanese face has no \"{c}\""));
+        }
+        // A cluster of more than one glyph (rare in CJK) keeps its text on the first glyph.
+        let piece = if last_start == Some(start) {
+            String::new()
+        } else {
+            let end = starts.get(starts.partition_point(|s| *s <= start)).copied().unwrap_or(text.len());
+            text.get(start..end).unwrap_or_default().to_string()
+        };
+        last_start = Some(start);
+        let advance = -f64::from(pos.y_advance) * scale;
+        out.push(VerticalGlyph { text: piece, glyph: info.glyph_id, advance: if advance.is_finite() && advance > 0.0 { advance } else { 1.0 } });
+    }
+    Ok(out)
+}

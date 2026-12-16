@@ -29,7 +29,9 @@ pub use craft::{
 pub use script::{
     GlyphError, GlyphOutline, INTER_REGULAR, MAX_SIGNATURE_CHARS, ScriptOutline, japanese_glyph, japanese_glyph_from, script_missing, script_outline,
 };
-pub use shaping::{ShapedCluster, ShapedScript, arabic_glyph, arabic_has, shape_arabic, shape_thai, shaped_glyph, thai_has};
+pub use shaping::{
+    ShapedCluster, ShapedScript, VerticalGlyph, arabic_glyph, arabic_has, shape_arabic, shape_thai, shape_vertical, shaped_glyph, thai_has,
+};
 pub use std14::Std14;
 
 /// The characters of the Chinese interface catalogs: the web build's Chinese face is cut to them

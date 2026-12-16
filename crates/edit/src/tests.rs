@@ -4267,12 +4267,7 @@ fn vertical_japanese_reads_as_columns_right_to_left() {
     assert!((blocks[0].rotation + 90.0).abs() < 0.5, "{}", blocks[0].rotation);
     assert!(blocks[0].text.starts_with("日本語") && blocks[0].text.ends_with("縦書き。"), "{:?}", blocks[0].text);
     assert!(blocks[0].vertical);
-    // Not editable yet: refused, nothing written.
-    let mut edited = doc.clone();
-    let before = page_content_bytes(&edited, 0);
-    let refused = text::replace_block(&mut edited, 0, 0, "日本");
-    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("vertical")), "{refused:?}");
-    assert_eq!(page_content_bytes(&edited, 0), before);
+
     // /W2 gives a glyph its own advance: the full stop takes half an em.
     let doc = vertical_page(content, "/W2 [7 [-500 500 880]]");
     let lines = text::text_lines(&doc, 0).unwrap();
@@ -4283,4 +4278,57 @@ fn vertical_japanese_reads_as_columns_right_to_left() {
     for l in text::text_lines(&h, 0).unwrap() {
         assert!(!l.vertical && l.rect[2] - l.rect[0] > l.rect[3] - l.rect[1], "{l:?}");
     }
+}
+
+/// Edit text writes vertical text back vertically: in columns of the paragraph's length, top to
+/// bottom and right to left from its first column's pen, in the craft-fonts Japanese face
+/// embedded for vertical writing (`Identity-V`, `/W2`), so it reads back as columns again.
+/// Without the face it says so and writes nothing.
+#[test]
+fn edit_text_writes_vertical_japanese_in_columns() {
+    let content = "BT /F1 20 Tf 1 0 0 1 400 700 Tm <000100020003> Tj 1 0 0 1 375 700 Tm <0004000500060007> Tj ET";
+    let mut doc = vertical_page(content, "");
+    let before = page_content_bytes(&doc, 0);
+    let typed = "縦書きの文章です。改行も";
+    let edit = text::replace_block(&mut doc, 0, 0, typed);
+    if cleonpdf_fonts::document_japanese_font().is_none() {
+        assert!(matches!(&edit, Err(EditError::Invalid(m)) if m.contains("CRAFT_FONTS_DIR")), "{edit:?}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "nothing is written without the face");
+        return;
+    }
+    edit.unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let lines = text::text_lines(doc, 0).unwrap();
+        assert!(lines.iter().all(|l| l.vertical), "{lines:?}");
+        // Columns as long as the paragraph's longest (four ems), 25 pt apart, from x 400.
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["縦書きの", "文章です", "。改行も"], "{lines:?}");
+        for (i, l) in lines.iter().enumerate() {
+            let centre = (l.rect[0] + l.rect[2]) / 2.0;
+            assert!((centre - (400.0 - 25.0 * i as f64)).abs() < 0.5, "column {i} at {centre}: {:?}", l.rect);
+            assert!((l.rect[3] - 700.0).abs() < 0.5, "from the top: {:?}", l.rect);
+        }
+        let blocks = text::text_blocks(doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].vertical);
+    }
+    // Drawn in the embedded face only: the old font shows nothing any more.
+    let fonts: Vec<String> = cleonpdf_content::parse(&page_content_bytes(&doc, 0))
+        .ops
+        .iter()
+        .filter(|op| op.is("Tf"))
+        .filter_map(|op| op.name(0).map(|n| String::from_utf8_lossy(n).into_owned()))
+        .collect();
+    assert!(fonts.iter().any(|f| f.starts_with("PCFull")), "{fonts:?}");
+    assert!(fonts.iter().all(|f| f.starts_with("PCFull") || f == "F1"), "{fonts:?}");
+    let shows = cleonpdf_content::parse(&page_content_bytes(&doc, 0)).ops.iter().filter(|op| op.is("Tj") || op.is("TJ")).count();
+    assert_eq!(shows, 3, "three columns, one Tj each");
+    // A line break starts a new column.
+    let mut doc = vertical_page(content_of_two_columns(), "");
+    text::replace_block(&mut doc, 0, 0, "日本\n語").unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["日本", "語"]);
+}
+
+fn content_of_two_columns() -> &'static str {
+    "BT /F1 20 Tf 1 0 0 1 400 700 Tm <000100020003> Tj 1 0 0 1 375 700 Tm <0004000500060007> Tj ET"
 }

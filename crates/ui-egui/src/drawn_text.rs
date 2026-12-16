@@ -522,3 +522,213 @@ mod tests {
         });
     }
 }
+
+/// What a character is drawn as in a vertical column: the Unicode vertical presentation form of
+/// the punctuation that turns or moves in vertical writing (as a vertical font's `vert` forms do
+/// in the PDF), else itself.
+fn vertical_form(c: char) -> char {
+    match c {
+        '。' => '︒',
+        '、' => '︑',
+        '，' => '︐',
+        '「' => '﹁',
+        '」' => '﹂',
+        '『' => '﹃',
+        '』' => '﹄',
+        '（' | '(' => '︵',
+        '）' | ')' => '︶',
+        '【' => '︻',
+        '】' => '︼',
+        '〔' => '︹',
+        '〕' => '︺',
+        'ー' | '—' | '―' => '︱',
+        '…' => '︙',
+        _ => c,
+    }
+}
+
+/// One character in a vertical column.
+#[derive(Clone)]
+pub(crate) struct Cell {
+    /// Its characters (a letter and the marks on it), as indices into the whole text.
+    pub chars: Range<usize>,
+    /// Its place, from the layout's top left.
+    pub rect: Rect,
+    pub galley: Arc<egui::Galley>,
+}
+
+/// Text written top to bottom, in columns from right to left: each character upright in a cell an
+/// em tall, centred in its column.
+#[derive(Clone)]
+pub(crate) struct Columns {
+    /// Each column's characters (with the line break that ends it, if any) and its cells.
+    pub columns: Vec<(Range<usize>, Rect, Vec<Cell>)>,
+    pub size: Vec2,
+}
+
+/// A column's characters and its cells (characters, top, galley), before it is placed.
+type LaidColumn = (Range<usize>, Vec<(Range<usize>, f32, Arc<egui::Galley>)>);
+
+/// Lay `text` out in columns `length` long (a column breaks between any two characters when it is
+/// full, and at a line break), `pitch` apart, the first against the right edge of a box at least
+/// `min_width` wide.
+pub(crate) fn columns(ctx: &egui::Context, text: &str, format: &egui::TextFormat, length: f32, pitch: f32, min_width: f32) -> Columns {
+    let text = cap(text);
+    let em = format.font_id.size.max(1.0);
+    let length = if length.is_finite() { length.max(em) } else { em };
+    let pitch = if pitch.is_finite() && pitch > 0.0 { pitch } else { em * 1.5 };
+    let mut galleys: HashMap<char, Arc<egui::Galley>> = HashMap::new();
+    let mut galley = |c: char| {
+        galleys
+            .entry(c)
+            .or_insert_with(|| {
+                let job = egui::text::LayoutJob::single_section(vertical_form(c).to_string(), format.clone());
+                ctx.fonts_mut(|f| f.layout_job(job))
+            })
+            .clone()
+    };
+    // Cells by column, before the columns are placed from the right.
+    let mut laid: Vec<LaidColumn> = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0usize;
+    let mut cells = Vec::new();
+    let mut y = 0.0f32;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let Some(&c) = chars.get(i) else { break };
+        if c == '\n' {
+            laid.push((start..i + 1, std::mem::take(&mut cells)));
+            start = i + 1;
+            y = 0.0;
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while chars.get(end).is_some_and(|m| is_mark(*m)) {
+            end += 1;
+        }
+        if !cells.is_empty() && y + em > length + 0.01 {
+            laid.push((start..i, std::mem::take(&mut cells)));
+            start = i;
+            y = 0.0;
+        }
+        cells.push((i..end, y, galley(c)));
+        y += em;
+        i = end;
+    }
+    laid.push((start..chars.len(), cells));
+    let count = laid.len().max(1);
+    let width = (pitch * (count - 1) as f32 + em).max(min_width);
+    let tallest = laid.iter().map(|(_, cells)| cells.len() as f32 * em).fold(em, f32::max);
+    let columns = laid
+        .into_iter()
+        .enumerate()
+        .map(|(n, (range, cells))| {
+            let right = width - pitch * n as f32 - (pitch - em).max(0.0) / 2.0;
+            let left = right - em;
+            let bounds = Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(right, tallest));
+            let cells = cells
+                .into_iter()
+                .map(|(chars, top, galley)| Cell { chars, rect: Rect::from_min_size(Pos2::new(left, top), Vec2::splat(em)), galley })
+                .collect();
+            (range, bounds, cells)
+        })
+        .collect();
+    Columns { columns, size: egui::vec2(width, tallest) }
+}
+
+impl Columns {
+    /// The caret before character `index`: a line across its column at the top of that character,
+    /// or under the column's last one.
+    pub(crate) fn caret(&self, index: usize) -> [Pos2; 2] {
+        let column = self
+            .columns
+            .iter()
+            .find(|(range, _, cells)| cells.iter().any(|c| c.chars.contains(&index)) || (range.start <= index && index < range.end))
+            .or_else(|| self.columns.iter().rev().find(|(range, _, _)| range.end == index))
+            .or(self.columns.last());
+        let Some((_, bounds, cells)) = column else { return [Pos2::ZERO, Pos2::new(1.0, 0.0)] };
+        let y = match cells.iter().find(|c| c.chars.contains(&index)) {
+            Some(c) => c.rect.top(),
+            None => cells.last().map_or(0.0, |c| c.rect.bottom()),
+        };
+        [Pos2::new(bounds.left(), y), Pos2::new(bounds.right(), y)]
+    }
+
+    /// The character index a click at `p` (from the layout's top left) puts the caret at.
+    pub(crate) fn index_at(&self, p: Pos2) -> usize {
+        // The nearest column across.
+        let Some((range, _, cells)) = self.columns.iter().min_by(|a, b| (a.1.center().x - p.x).abs().total_cmp(&(b.1.center().x - p.x).abs())) else {
+            return 0;
+        };
+        match cells.iter().find(|c| p.y < c.rect.bottom()) {
+            Some(c) if p.y < c.rect.center().y => c.chars.start,
+            Some(c) => c.chars.end,
+            // Below the column: its end, before the line break that ends it.
+            None => cells.last().map_or(range.start, |c| c.chars.end),
+        }
+    }
+
+    /// The selection of characters `range`: one rectangle per column.
+    pub(crate) fn selection(&self, range: Range<usize>) -> Vec<Rect> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        self.columns
+            .iter()
+            .filter_map(|(_, _, cells)| {
+                let picked: Vec<Rect> = cells.iter().filter(|c| c.chars.start < range.end && c.chars.end > range.start).map(|c| c.rect).collect();
+                picked.into_iter().reduce(|a, b| a.union(b))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+
+    fn with_columns(text: &str, length: f32, check: impl FnOnce(&Columns)) {
+        let ctx = egui::Context::default();
+        let mut laid = None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let format = egui::TextFormat { font_id: egui::FontId::monospace(10.0), ..Default::default() };
+            laid = Some(columns(ui.ctx(), text, &format, length, 15.0, 0.0));
+        });
+        out.textures_delta.clear();
+        check(&laid.expect("laid out"));
+    }
+
+    #[test]
+    fn columns_run_down_and_right_to_left() {
+        // Three characters a column, the second column 15 to the left of the first.
+        with_columns("日本語縦書き。", 30.0, |l| {
+            assert_eq!(l.columns.len(), 3);
+            assert_eq!(l.columns.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), [0..3, 3..6, 6..7]);
+            let x = |n: usize| l.columns[n].1.center().x;
+            assert!((x(0) - x(1) - 15.0).abs() < 0.01 && x(0) > x(2), "right to left");
+            assert!((l.size.x - (15.0 * 2.0 + 10.0)).abs() < 0.01, "{:?}", l.size);
+            // The caret before 本 is across the first column at 10 down; after the last character
+            // of a column, under it.
+            let [a, b] = l.caret(1);
+            assert!((a.y - 10.0).abs() < 0.01 && (b.y - a.y).abs() < 0.01 && b.x > a.x, "{a:?} {b:?}");
+            assert!((l.caret(7)[0].y - 10.0).abs() < 0.01, "after 。 at the top of column three");
+            // Clicks: the top half of 語 is before it, the bottom half after.
+            let c = l.columns[0].1.center().x;
+            assert_eq!(l.index_at(Pos2::new(c, 22.0)), 2);
+            assert_eq!(l.index_at(Pos2::new(c, 28.0)), 3);
+            assert_eq!(l.index_at(Pos2::new(x(2), 200.0)), 7, "below the last column is the end");
+            let sel = l.selection(2..5);
+            assert_eq!(sel.len(), 2, "one rectangle per column: {sel:?}");
+        });
+        with_columns("日本\n語", 100.0, |l| {
+            assert_eq!(l.columns.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), [0..3, 3..4], "a line break ends a column");
+            assert_eq!(l.index_at(Pos2::new(l.columns[0].1.center().x, 90.0)), 2, "below a broken column: before its break");
+        });
+        with_columns("", 30.0, |l| {
+            assert_eq!(l.columns.len(), 1);
+            assert_eq!(l.index_at(Pos2::new(1.0, 1.0)), 0);
+        });
+        assert_eq!(vertical_form('。'), '︒');
+    }
+}
