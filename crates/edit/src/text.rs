@@ -2072,13 +2072,20 @@ pub(crate) fn rewrite_block_with_limit(
     // Hebrew is written back in drawing order (and with the Hebrew fallback face) by the
     // single-style path below; the styled region path does not reorder right-to-left runs.
     let hebrew = text.unwrap_or(&b.text).chars().any(crate::bidi::is_hebrew);
-    if hebrew && (!style.ranges.is_empty() || style.resource.is_some()) {
+    // Arabic is shaped (its letters join) and drawn with fonts made from the craft-fonts Arabic
+    // face, by the same single-style path.
+    let arabic = crate::added::has_arabic(text.unwrap_or(&b.text));
+    if (hebrew || arabic) && (!style.ranges.is_empty() || style.resource.is_some()) {
         return Err(EditError::Invalid(
-            "formatting part of right-to-left (Hebrew) text, or choosing a document font for it, isn't supported yet".into(),
+            "formatting part of right-to-left (Hebrew or Arabic) text, or choosing a document font for it, isn't supported yet".into(),
         ));
+    }
+    if hebrew && arabic {
+        return Err(EditError::Invalid("Hebrew and Arabic can't be written in the same paragraph yet".into()));
     }
     let visual_indic = members.iter().any(|line| line.visual_order);
     if !hebrew
+        && !arabic
         && !visual_indic
         && (!style.ranges.is_empty()
             || style.resource.is_some()
@@ -2111,11 +2118,15 @@ pub(crate) fn rewrite_block_with_limit(
     if let Some(sc) = style.scale {
         ts_state.scale = (sc / 100.0).clamp(0.1, 10.0);
     }
+    // Letter spacing would pull joined Arabic letters apart.
+    if arabic {
+        ts_state.char_spacing = 0.0;
+    }
     let o_state = ts_state.clone();
     let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
     let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let indic_text = if visual_indic { crate::indic::to_visual(&text) } else { text.clone() };
-    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
+    let reuse = !arabic && style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
     let space = o_state.space_advance(metrics.as_ref().map_or(0.33, |m| source_space(doc, &fonts_res, m)));
     // The chosen style also determines the real Japanese fallback outlines and advances.
     let (family, bold, italic) = style.family.unwrap_or((source_family(&b.base_font), b.bold, b.italic));
@@ -2172,9 +2183,10 @@ pub(crate) fn rewrite_block_with_limit(
     } else {
         None
     };
-    let type3 = if !reuse && needs_type3(&text) { Some(type3_font(doc, &mut fonts_res, &text, family, bold, max_glyphs)?) } else { None };
+    let type3 = if !reuse && !arabic && needs_type3(&text) { Some(type3_font(doc, &mut fonts_res, &text, family, bold, max_glyphs)?) } else { None };
     let advance = |s: &str| -> f64 {
         let t = match (&metrics, reuse) {
+            _ if arabic => crate::added::shaped_advance(family, bold, italic, s, rtl) * size,
             (Some(m), true) => {
                 let visual_s = if m.visual_order { crate::indic::to_visual(s) } else { s.to_owned() };
                 source_width(m, &visual_s, size, space, o_state.char_spacing, o_state.word_spacing)
@@ -2194,9 +2206,18 @@ pub(crate) fn rewrite_block_with_limit(
         t * o_state.scale * k
     };
     let wrapped = wrap(&text, width + 0.5, advance);
+    let shaped = if arabic { Some(crate::added::shaped_lines(doc, &mut fonts_res, &wrapped, rtl, family, bold, italic)?) } else { None };
     let mut substituted = None;
     let new_font = !reuse;
-    let (show_font, encode): (String, Encoder) = if let Some(m) = metrics.clone().filter(|_| reuse) {
+    let (show_font, encode): (String, Encoder) = if let Some((lines, face)) = &shaped {
+        substituted = Some(format!("{face} Type3"));
+        let first = lines
+            .iter()
+            .find_map(|(_, shows)| shows.first().map(|(font, _)| font.clone()))
+            .ok_or_else(|| EditError::Invalid("the paragraph has nothing to show".into()))?;
+        // Shown line by line below, from `shaped`.
+        (first, Box::new(|_: &str| None))
+    } else if let Some(m) = metrics.clone().filter(|_| reuse) {
         let name = font_name.clone();
         (font_name.clone(), Box::new(move |s: &str| m.encode(s).map(|bytes| vec![(name.clone(), bytes)])))
     } else if let Some(fallback) = type3.clone() {
@@ -2290,7 +2311,24 @@ pub(crate) fn rewrite_block_with_limit(
         }
         // Each wrapped line in typing order; drawn left to right (right-to-left runs reversed).
         let visual = crate::bidi::to_visual(line);
-        if let Some(metrics) = metrics.as_ref().filter(|_| reuse) {
+        if let Some((lines, _)) = &shaped {
+            // Shaped Arabic, in drawing order; the line in typing order is its ActualText, for
+            // copy, search and reading it back.
+            let (logical, shows) = lines.get(i).ok_or_else(|| EditError::Invalid(format!("\"{line}\" can't be shown")))?;
+            let mut actual = vec![0xFE, 0xFF];
+            actual.extend(logical.encode_utf16().flat_map(u16::to_be_bytes));
+            let mut props = Dict::new();
+            props.set(b"ActualText".to_vec(), Object::String(PdfString::literal(actual)));
+            block_ops.push(Op::new("BDC", vec![Object::name("Span"), Object::Dict(props)]));
+            for (font, bytes) in shows {
+                if *font != shown_font {
+                    block_ops.push(Op::new("Tf", vec![Object::name(font), n(size)]));
+                    shown_font = font.clone();
+                }
+                block_ops.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes.clone()))]));
+            }
+            block_ops.push(Op::new("EMC", vec![]));
+        } else if let Some(metrics) = metrics.as_ref().filter(|_| reuse) {
             let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual };
             block_ops.extend(source_show_spaced(metrics, &indic_line, size, space, o_state.char_spacing, tw, gap)?);
         } else {

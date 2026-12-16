@@ -503,49 +503,7 @@ fn draw_laid_shaped(
 ) -> Result<(), EditError> {
     let r = text_rect(t);
     let latin = font_name(t.family.base_font(t.bold, t.italic));
-    // Every distinct cluster (a letter with its dots and the text it stands for) is one glyph of
-    // one of the fonts, so copy and search get each character exactly once.
-    let mut keys: Vec<&ShapedCluster> = Vec::new();
-    let mut index: HashMap<ClusterKey, usize> = HashMap::new();
-    for c in laid.iter().flat_map(|(_, _, pieces, _)| pieces).flat_map(|p| match p {
-        Piece::Shaped(clusters) => clusters.as_slice(),
-        Piece::Latin(_) => &[],
-    }) {
-        index.entry(cluster_key(c)).or_insert_with(|| {
-            keys.push(c);
-            keys.len() - 1
-        });
-    }
-
-    // Every outline is read before anything is written, so a failure leaves the document as it was.
-    let mut outlines = HashMap::new();
-    for c in &keys {
-        for (id, _) in &c.glyphs {
-            if let std::collections::hash_map::Entry::Vacant(entry) = outlines.entry((c.script, *id)) {
-                entry.insert(outline(c.script, *id).map_err(|e| match c.script {
-                    ShapedScript::Arabic => arabic_error(e, &c.text),
-                    ShapedScript::Thai => thai_error(e, &c.text),
-                })?);
-            }
-        }
-    }
-    // The names the page and this item already use: a new font never takes one of them.
-    let mut taken_names: HashSet<Vec<u8>> = taken.iter().chain(fonts.iter()).map(|(name, _)| name.clone()).collect();
-    let mut names = Vec::new();
-    for chunk in keys.chunks(GLYPHS_PER_FONT) {
-        let font = type3_shaped(doc, chunk, &outlines);
-        // A name no font on the page has, so items never replace each other's fonts (object
-        // numbers alone don't do: a full save renumbers objects but keeps resource names).
-        let mut name = format!("PCAr{}", font.num);
-        let mut suffix = 0usize;
-        while taken_names.contains(name.as_bytes()) {
-            suffix = suffix.saturating_add(1);
-            name = format!("PCAr{}_{suffix}", font.num);
-        }
-        taken_names.insert(name.clone().into_bytes());
-        fonts.set(name.clone().into_bytes(), Object::Ref(font));
-        names.push(name);
-    }
+    let (index, names) = shaped_fonts(doc, laid, taken, fonts, outline)?;
     let [cr, cg, cb] = t.color.map(|v| v.clamp(0.0, 1.0));
     out.extend(format!("BT {} {} {} rg\n", n(cr), n(cg), n(cb)).bytes());
     for (i, (line, rtl, pieces, w)) in laid.iter().enumerate() {
@@ -597,6 +555,144 @@ fn draw_laid_shaped(
     }
     out.extend_from_slice(b"ET\n");
     Ok(())
+}
+
+/// The Type 3 fonts for the shaped clusters of `laid`, added to `fonts` under names neither
+/// `taken` (the page's fonts) nor `fonts` has: every distinct cluster (a letter with its dots and
+/// the text it stands for) is one glyph of one of them, so copy and search get each character
+/// exactly once. Returns each cluster's index (its font is `index / 240`, its code `index % 240 +
+/// 1`) and the fonts' names. Every outline is read before anything is written, so a failure
+/// leaves the document as it was.
+fn shaped_fonts<'a>(
+    doc: &mut Document,
+    laid: &'a [LaidLine],
+    taken: &Dict,
+    fonts: &mut Dict,
+    outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>,
+) -> Result<(HashMap<ClusterKey<'a>, usize>, Vec<String>), EditError> {
+    let mut keys: Vec<&ShapedCluster> = Vec::new();
+    let mut index: HashMap<ClusterKey, usize> = HashMap::new();
+    for c in laid.iter().flat_map(|(_, _, pieces, _)| pieces).flat_map(|p| match p {
+        Piece::Shaped(clusters) => clusters.as_slice(),
+        Piece::Latin(_) => &[],
+    }) {
+        index.entry(cluster_key(c)).or_insert_with(|| {
+            keys.push(c);
+            keys.len() - 1
+        });
+    }
+    let mut outlines = HashMap::new();
+    for c in &keys {
+        for (id, _) in &c.glyphs {
+            if let std::collections::hash_map::Entry::Vacant(entry) = outlines.entry((c.script, *id)) {
+                entry.insert(outline(c.script, *id).map_err(|e| match c.script {
+                    ShapedScript::Arabic => arabic_error(e, &c.text),
+                    ShapedScript::Thai => thai_error(e, &c.text),
+                })?);
+            }
+        }
+    }
+    // The names the page and this item already use: a new font never takes one of them.
+    let mut taken_names: HashSet<Vec<u8>> = taken.iter().chain(fonts.iter()).map(|(name, _)| name.clone()).collect();
+    let mut names = Vec::new();
+    for chunk in keys.chunks(GLYPHS_PER_FONT) {
+        let font = type3_shaped(doc, chunk, &outlines);
+        // A name no font on the page has, so items never replace each other's fonts (object
+        // numbers alone don't do: a full save renumbers objects but keeps resource names).
+        let mut name = format!("PCAr{}", font.num);
+        let mut suffix = 0usize;
+        while taken_names.contains(name.as_bytes()) {
+            suffix = suffix.saturating_add(1);
+            name = format!("PCAr{}_{suffix}", font.num);
+        }
+        taken_names.insert(name.clone().into_bytes());
+        fonts.set(name.clone().into_bytes(), Object::Ref(font));
+        names.push(name);
+    }
+    Ok((index, names))
+}
+
+/// Whether Edit text writes `text` back shaped (it has Arabic in it).
+pub(crate) fn has_arabic(text: &str) -> bool {
+    text.chars().any(is_arabic)
+}
+
+/// The width of `s` at size 1 when Edit text writes it shaped, in `family`: Arabic from the
+/// craft-fonts face, the rest in the standard font. `rtl` is its paragraph's direction.
+pub(crate) fn shaped_advance(family: Family, bold: bool, italic: bool, s: &str, rtl: bool) -> f64 {
+    let t = AddedText { family, bold, italic, size: 1.0, ..AddedText::default() };
+    shaped_width(&t, s, rtl)
+}
+
+/// One line of shaped text for Edit text: its text in typing order (for `/ActualText`) and what
+/// to show, in drawing order: a font resource name and the codes to show in it.
+pub(crate) type ShapedLine = (String, Vec<(String, Vec<u8>)>);
+
+/// Lay out and encode Edit text's wrapped `lines` (in typing order) of a paragraph with Arabic:
+/// each line in display order (UAX #9, `rtl` its direction), Arabic shaped and drawn with Type 3
+/// fonts from the craft-fonts face's outlines, other text in `family`'s standard font with
+/// WinAnsiEncoding. The fonts are added to `fonts` (the page's). The advances of what is shown
+/// are the fonts' own, so each line is shown from its start with no positioning in between.
+pub(crate) fn shaped_lines(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    lines: &[String],
+    rtl: bool,
+    family: Family,
+    bold: bool,
+    italic: bool,
+) -> Result<(Vec<ShapedLine>, String), EditError> {
+    let t = AddedText { family, bold, italic, size: 1.0, ..AddedText::default() };
+    let laid =
+        lines.iter().map(|line| shaped_layout(&t, line, rtl).map(|(pieces, w)| (line.clone(), rtl, pieces, w))).collect::<Result<Vec<_>, _>>()?;
+    for (_, _, pieces, _) in &laid {
+        for piece in pieces {
+            if let Piece::Latin(s) = piece
+                && let Some(c) = cleonpdf_fonts::first_non_win_ansi(s)
+            {
+                return Err(EditError::Invalid(format!(
+                    "\"{c}\" can't be written in a paragraph with Arabic (only Arabic and Latin text can be mixed there)"
+                )));
+            }
+        }
+    }
+    let taken = fonts.clone();
+    let (index, names) = shaped_fonts(doc, &laid, &taken, fonts, shaped_glyph)?;
+    let base = family.base_font(bold, italic);
+    let latin = format!("PCEd{}", base.replace('-', ""));
+    if laid.iter().any(|(_, _, pieces, _)| pieces.iter().any(|p| matches!(p, Piece::Latin(_)))) {
+        let mut f = Dict::new();
+        f.set(b"Type".to_vec(), Object::name("Font"));
+        f.set(b"Subtype".to_vec(), Object::name("Type1"));
+        f.set(b"BaseFont".to_vec(), Object::name(base));
+        f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        fonts.set(latin.clone().into_bytes(), Object::Dict(f));
+    }
+    let family_name = cleonpdf_fonts::document_arabic_font().map_or("Arabic", |f| f.family).to_string();
+    let mut out = Vec::with_capacity(laid.len());
+    for (line, _, pieces, _) in &laid {
+        let mut shows: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut push = |font: &str, bytes: Vec<u8>| match shows.last_mut() {
+            Some((f, b)) if f == font => b.extend(bytes),
+            _ => shows.push((font.to_string(), bytes)),
+        };
+        for piece in pieces {
+            match piece {
+                Piece::Latin(s) => push(&latin, win_ansi(s)),
+                Piece::Shaped(clusters) => {
+                    for c in clusters {
+                        let Some(&k) = index.get(&cluster_key(c)) else { continue };
+                        let Some(name) = names.get(k / GLYPHS_PER_FONT) else { continue };
+                        // Codes start at 1; k % 240 + 1 is at most 240.
+                        let code = u8::try_from(k % GLYPHS_PER_FONT + 1).unwrap_or(1);
+                        push(name, vec![code]);
+                    }
+                }
+            }
+        }
+        out.push((line.clone(), shows));
+    }
+    Ok((out, family_name))
 }
 
 /// What makes two clusters the same Type 3 glyph: text, glyphs, offsets and advance (bit for bit;
