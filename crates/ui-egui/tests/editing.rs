@@ -4451,3 +4451,119 @@ fn right_to_left_text_is_typed_and_clicked_in_display_order() {
     let lines = s.session.get(s.views[0].id).unwrap().text_lines(0);
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "), "אשבלום עולםג", "read back in typing order");
 }
+
+/// A page of vertical Japanese (an `Identity-V` Type 0 font with no program: metrics and
+/// ToUnicode only), two columns from x 300, y 400, at 20 pt.
+fn vertical_fixture() -> Vec<u8> {
+    use cleonpdf_cos::{Dict, Document, Object, Stream};
+    let mut doc = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = cleonpdf_model::pages(&doc)[0].obj;
+    let content = "BT /FV 20 Tf 1 0 0 1 300 400 Tm <000100020003> Tj 1 0 0 1 270 400 Tm <0004000500060007> Tj ET";
+    let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+         1 begincodespacerange <0000> <FFFF> endcodespacerange 7 beginbfchar \
+         <0001> <65E5> <0002> <672C> <0003> <8A9E> <0004> <7E26> <0005> <66F8> <0006> <304D> <0007> <3002> \
+         endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let to_unicode = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap.as_bytes())));
+    let dict = |entries: Vec<(&str, Object)>| Object::Dict(entries.into_iter().map(|(k, v)| (k.as_bytes().to_vec(), v)).collect());
+    let text = |s: &str| Object::String(cleonpdf_cos::PdfString::literal(s.as_bytes().to_vec()));
+    let system = dict(vec![("Registry", text("Adobe")), ("Ordering", text("Japan1")), ("Supplement", Object::Int(6))]);
+    let descendant = doc.add(dict(vec![
+        ("Type", Object::name("Font")),
+        ("Subtype", Object::name("CIDFontType0")),
+        ("BaseFont", Object::name("ABCDEF+Mincho")),
+        ("CIDSystemInfo", system),
+        ("DW", Object::Int(1000)),
+    ]));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type0"));
+    font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+Mincho"));
+    font.set(b"Encoding".to_vec(), Object::name("Identity-V"));
+    font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(descendant)]));
+    font.set(b"ToUnicode".to_vec(), Object::Ref(to_unicode));
+    let mut fonts = Dict::new();
+    fonts.set(b"FV".to_vec(), Object::Dict(font));
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page, |d| {
+        d.set(b"Contents".to_vec(), Object::Ref(contents));
+        d.set(b"MediaBox".to_vec(), Object::Array([0, 0, 400, 500].map(Object::Int).to_vec()));
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+    })
+    .unwrap();
+    cleonpdf_cos::write_incremental(&doc, &Default::default()).unwrap()
+}
+
+#[test]
+fn vertical_text_is_edited_in_its_columns() {
+    // The editor lies over the columns, upright: a click at the top of the first column puts the
+    // caret before its first character, a click on the lower half of a character after it.
+    let bytes = vertical_fixture();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_eframe(move |_cc| {
+        let mut app = CleonPdfApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("vertical.pdf", None, bytes).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(h.state_mut().execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x / 400.0 * r.width(), r.top() + (500.0 - y) / 500.0 * r.height());
+    let click = |h: &mut Harness<'static, CleonPdfApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(2);
+    };
+    click(&mut h, at(300.0, 370.0));
+    let editor = |h: &Harness<'static, CleonPdfApp>| h.state().views[0].line_editor.clone().expect("the vertical paragraph is open");
+    let shown = editor(&h).screen_rect();
+    assert!(shown.height() > shown.width(), "the editor stands over the columns: {shown:?}");
+    assert!(editor(&h).in_columns(), "drawn in upright columns, not turned on its side");
+    assert!(shown.contains(at(300.0, 390.0)) && shown.contains(at(270.0, 330.0)), "{shown:?}");
+    // The top of the first column (日 runs from y 400 to 380).
+    click(&mut h, at(300.0, 398.0));
+    h.event(egui::Event::Text("新".into()));
+    h.run_steps(2);
+    assert!(editor(&h).text.starts_with("新日本語"), "{:?}", editor(&h).text);
+    // The lower half of 本 (now 360 to 340 in the draft: 新 pushed it down a cell).
+    click(&mut h, at(300.0, 343.0));
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(2);
+    assert!(editor(&h).text.starts_with("新日本X語"), "{:?}", editor(&h).text);
+    // Every character, Latin too, stands upright in a cell an em tall: the first column (four
+    // ems) is now full, and 語 starts the second, 30 pt to the left.
+    click(&mut h, at(270.0, 398.0));
+    h.event(egui::Event::Text("Z".into()));
+    h.run_steps(2);
+    assert!(
+        editor(&h).text.starts_with("新日本XZ語"),
+        "a click at the top of the second column is before its first character: {:?}",
+        editor(&h).text
+    );
+    if let Ok(dir) = std::env::var("CLEONPDF_VERTICAL_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join("vertical-editing.png")).unwrap();
+    }
+    if cleonpdf_fonts::document_japanese_font().is_none() {
+        return;
+    }
+    let typed = editor(&h).text.clone();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run_steps(4);
+    if let Ok(dir) = std::env::var("CLEONPDF_VERTICAL_SHOTS") {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            h.run_steps(1);
+        }
+        h.render().unwrap().save(std::path::Path::new(&dir).join("vertical-applied.png")).unwrap();
+    }
+    let s = h.state();
+    let lines = s.session.get(s.views[0].id).unwrap().text_lines(0);
+    assert!(lines.iter().all(|l| l.vertical), "written back vertically: {lines:?}");
+    let read: String = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(read, typed.split_whitespace().collect::<String>());
+}
