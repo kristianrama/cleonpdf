@@ -2105,10 +2105,10 @@ pub(crate) fn rewrite_block_with_limit(
     let members: Vec<&TextLine> = b.lines.iter().map(|i| &lines[*i]).collect();
     let first = members.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     if members.iter().any(|l| l.vertical) {
-        return Err(EditError::Invalid("vertical (top-to-bottom) text can't be edited yet".into()));
+        return rewrite_vertical_block(doc, page, &b, &lines, &members, text, style);
     }
     let p = page_dict(doc, page)?;
-    let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let registered_face = fonts_res.iter().any(|(name, _)| name.starts_with(b"PCFull"));
     // Hebrew is written back in drawing order (and with the Hebrew fallback face) by the
@@ -2412,9 +2412,177 @@ pub(crate) fn rewrite_block_with_limit(
         block_ops.push(Op::new("Q", vec![]));
     }
     block_ops.push(Op::new("Q", vec![]));
+    put_block(doc, p, &streams, &pieces, &ops, &lines, &members, block_ops, res, new_font.then_some(fonts_res))?;
+    Ok(LineEdit { substituted })
+}
+
+/// Rewrite a paragraph of vertical (WMode 1) text: its text in columns top to bottom, the
+/// columns right to left, in the craft-fonts Japanese face embedded for vertical writing
+/// (`Identity-V`, its vertical glyph forms and advances), from the first column's pen with the
+/// paragraph's column spacing. A column breaks between any two characters when it is full, and
+/// at a line break. A single column grows down to the page's margin; a paragraph keeps its
+/// columns' length.
+fn rewrite_vertical_block(
+    doc: &mut Document,
+    page: usize,
+    b: &TextBlock,
+    lines: &[TextLine],
+    members: &[&TextLine],
+    text: Option<&str>,
+    style: &BlockStyle,
+) -> Result<LineEdit, EditError> {
+    if !style.ranges.is_empty()
+        || style.resource.is_some()
+        || style.family.is_some()
+        || style.underline == Some(true)
+        || style.scale.is_some()
+        || style.width.is_some()
+        || style.align.is_some_and(|a| a != crate::added::Align::Left)
+    {
+        return Err(EditError::Invalid("that formatting isn't supported for vertical text yet".into()));
+    }
+    let first = members.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let p = page_dict(doc, page)?;
+    let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let streams = content_streams(doc, &p.dict);
+    let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
+    let ops = pieces.parse().ops;
+    let text = text.unwrap_or(&b.text);
+    let o = &first.origin;
+    let (_, old_size) = o.state.font.clone().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
+    let k = o.k.max(1e-6);
+    let size = style.size.map_or(old_size, |pt| (pt / k).max(0.1));
+    if !(size.is_finite() && old_size.is_finite() && old_size > 0.0) {
+        return Err(EditError::Invalid("the paragraph's size must be a number".into()));
+    }
+    let serif = source_family(&b.base_font) == crate::added::Family::Times
+        || ["mincho", "ming", "song", "serif"].iter().any(|s| b.base_font.to_ascii_lowercase().contains(s));
+    let bold = style.bold.unwrap_or(b.bold);
+    let face = cleonpdf_fonts::document_japanese_font_for_style(serif, bold).ok_or_else(|| {
+        EditError::Invalid("writing vertical text needs the craft-fonts Japanese face, which this build doesn't have (set CRAFT_FONTS_DIR)".into())
+    })?;
+    // Shaped, a line break (a column break) at a time.
+    let mut segments = Vec::new();
+    for segment in text.split('\n') {
+        let glyphs = if segment.is_empty() { Vec::new() } else { cleonpdf_fonts::shape_vertical(face.bytes, segment).map_err(EditError::Invalid)? };
+        segments.push(glyphs);
+    }
+    // How long a column may run, in text space: the paragraph's own columns, or for a single
+    // column, down to the page's margin.
+    let length = match rotated_extent(b, first, style.offset.unwrap_or([0.0, 0.0]), p.crop(doc)) {
+        Some((extent, room)) if members.len() == 1 => extent.max(room),
+        Some((extent, _)) => extent,
+        None => b.rect[3] - b.rect[1],
+    } / k;
+    let length = if length.is_finite() { length.max(size) } else { size };
+    let spacing = if o.state.char_spacing.is_finite() { o.state.char_spacing } else { 0.0 };
+    let mut columns: Vec<Vec<&cleonpdf_fonts::VerticalGlyph>> = Vec::new();
+    for segment in &segments {
+        let mut column = Vec::new();
+        let mut used = 0.0;
+        for g in segment {
+            let down = g.advance * size + spacing;
+            if !column.is_empty() && used + down > length + 0.01 {
+                columns.push(std::mem::take(&mut column));
+                used = 0.0;
+            }
+            column.push(g);
+            used += down;
+        }
+        columns.push(column);
+    }
+    // One CID per distinct glyph and its text.
+    let mut index: HashMap<(&str, u32), u16> = HashMap::new();
+    let mut mappings = Vec::new();
+    let mut advances = Vec::new();
+    let mut shown: Vec<Vec<u8>> = Vec::with_capacity(columns.len());
+    for column in &columns {
+        let mut bytes = Vec::with_capacity(column.len().saturating_mul(2));
+        for g in column {
+            let next = u16::try_from(mappings.len().saturating_add(1))
+                .map_err(|_| EditError::Invalid("the paragraph has too many different characters".into()))?;
+            let cid = *index.entry((g.text.as_str(), g.glyph)).or_insert_with(|| {
+                mappings.push((g.text.clone(), g.glyph));
+                advances.push(g.advance);
+                next
+            });
+            bytes.extend_from_slice(&cid.to_be_bytes());
+        }
+        shown.push(bytes);
+    }
+    let font = cleonpdf_fonts::embedding::embed_mapping_vertical(doc, &mut fonts_res, face.bytes, face.family, &mappings, &advances)
+        .map_err(EditError::Invalid)?;
+    // Column spacing in text space: the paragraph's own (scaled with the size), or 1.5 × the size.
+    let pitch = match style.line_spacing {
+        Some(m) if m.is_finite() => size * m.clamp(0.5, 5.0),
+        _ => members
+            .get(1)
+            .map(|second| (first.origin.x - second.origin.x).abs() / k * size / old_size)
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .unwrap_or(size * 1.5),
+    };
+    let n = cleonpdf_content::num;
+    let mut block_ops = vec![Op::new("q", vec![])];
+    block_ops.extend(reveal_ops(b, lines, style, o.ctm)?);
+    if let Some([dx, dy]) = style.offset {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return Err(EditError::Invalid("the paragraph can't be moved that far".into()));
+        }
+        // The move is in page space: taken back through the CTM's linear part.
+        let c = o.ctm;
+        let back = Matrix([c[0], c[1], c[2], c[3], 0.0, 0.0])
+            .invert()
+            .ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it can't be moved in".into()))?;
+        let (ax, ay) = back.apply(dx, dy);
+        block_ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(ax), n(ay)]));
+    }
+    block_ops.push(Op::new("BT", vec![]));
+    let mut state = o.state.clone();
+    state.word_spacing = 0.0;
+    state.scale = 1.0;
+    state.font = Some((font.clone(), size));
+    if let Some([r, g, bl]) = style.color {
+        state.fill = vec![Op::new("rg", vec![n(r), n(g), n(bl)])];
+    }
+    block_ops.extend(state.ops());
+    block_ops.push(Op::new("Tm", o.tm.iter().map(|v| n(*v)).collect()));
+    for (i, bytes) in shown.into_iter().enumerate() {
+        if i > 0 {
+            block_ops.push(Op::new("Td", vec![n(-pitch), n(0.0)]));
+        }
+        if !bytes.is_empty() {
+            block_ops.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
+        }
+    }
+    block_ops.push(Op::new("ET", vec![]));
+    block_ops.push(Op::new("Q", vec![]));
+    put_block(doc, p, &streams, &pieces, &ops, lines, members, block_ops, res, Some(fonts_res))?;
+    Ok(LineEdit { substituted: Some(format!("{} (vertical)", face.family)) })
+}
+
+/// Put a paragraph's new operators (`block_ops`, inside their own `q`/`Q`) where its first line
+/// was, drop its old operators and any copy drawn over them, and give the page the new fonts
+/// (`fonts`, the page's font dictionary with the new ones added) when there are any.
+#[allow(clippy::too_many_arguments)]
+fn put_block(
+    doc: &mut Document,
+    p: cleonpdf_model::Page,
+    streams: &[(Object, Vec<u8>)],
+    pieces: &Pieces,
+    ops: &[Op],
+    lines: &[TextLine],
+    members: &[&TextLine],
+    mut block_ops: Vec<Op>,
+    mut res: Dict,
+    fonts: Option<Dict>,
+) -> Result<(), EditError> {
+    let first = members.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let o = &first.origin;
+    let n = cleonpdf_content::num;
     // The paragraph's operators go, and so does another drawing on the same baseline (a fake-bold
     // second copy, an invisible text layer): the new text is all that may show.
-    let mut drop = coincident_ops(&lines, &members);
+    let mut drop = coincident_ops(lines, members);
     drop.extend(members.iter().flat_map(|l| l.ops.iter().copied()));
     // Text shown earlier in the same text object stays first: the paragraph then goes where it
     // was, between two halves of the text object, so it keeps its place in reading order.
@@ -2434,13 +2602,14 @@ pub(crate) fn rewrite_block_with_limit(
         block_ops.push(Op::new("Tm", o.tlm.iter().map(|v| n(*v)).collect()));
     }
     let at = if split { start } else { o.bt_op };
-    let new_data = splice(&pieces, &ops, |i| {
+    let new_data = splice(pieces, ops, |i| {
         let insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
         (insert, !drop.contains(&i))
     });
-    let contents = rewritten_contents(doc, &streams, new_data);
-    if new_font {
-        res.set(b"Font".to_vec(), Object::Dict(fonts_res));
+    let contents = rewritten_contents(doc, streams, new_data);
+    let new_font = fonts.is_some();
+    if let Some(fonts) = fonts {
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
     }
     let page_ref = p.obj;
     doc.update_dict(page_ref, |d| {
@@ -2449,7 +2618,7 @@ pub(crate) fn rewrite_block_with_limit(
             d.set(b"Resources".to_vec(), Object::Dict(res));
         }
     })?;
-    Ok(LineEdit { substituted })
+    Ok(())
 }
 
 /// The cover (when [`BlockStyle::cover`] asks for one) and visible rendering that start a
