@@ -12,6 +12,7 @@ mod craft;
 pub mod embedding;
 mod encodings;
 pub mod fallback;
+pub mod kinsoku;
 pub mod pdf;
 mod script;
 mod shaping;

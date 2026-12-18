@@ -4300,8 +4300,9 @@ fn edit_text_writes_vertical_japanese_in_columns() {
     for doc in [&doc, &reopen(&doc)] {
         let lines = text::text_lines(doc, 0).unwrap();
         assert!(lines.iter().all(|l| l.vertical), "{lines:?}");
-        // Columns as long as the paragraph's longest (four ems), 25 pt apart, from x 400.
-        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["縦書きの", "文章です", "。改行も"], "{lines:?}");
+        // Columns as long as the paragraph's longest (four ems), 25 pt apart, from x 400. The
+        // full stop may not start a column, so す goes down with it (kinsoku).
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["縦書きの", "文章で", "す。改行", "も"], "{lines:?}");
         for (i, l) in lines.iter().enumerate() {
             let centre = (l.rect[0] + l.rect[2]) / 2.0;
             assert!((centre - (400.0 - 25.0 * i as f64)).abs() < 0.5, "column {i} at {centre}: {:?}", l.rect);
@@ -4321,12 +4322,33 @@ fn edit_text_writes_vertical_japanese_in_columns() {
     assert!(fonts.iter().any(|f| f.starts_with("PCFull")), "{fonts:?}");
     assert!(fonts.iter().all(|f| f.starts_with("PCFull") || f == "F1"), "{fonts:?}");
     let shows = cleonpdf_content::parse(&page_content_bytes(&doc, 0)).ops.iter().filter(|op| op.is("Tj") || op.is("TJ")).count();
-    assert_eq!(shows, 3, "three columns, one Tj each");
+    assert_eq!(shows, 4, "four columns, one Tj each");
     // A line break starts a new column.
     let mut doc = vertical_page(content_of_two_columns(), "");
     text::replace_block(&mut doc, 0, 0, "日本\n語").unwrap();
     let lines = text::text_lines(&doc, 0).unwrap();
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["日本", "語"]);
+}
+
+#[test]
+fn vertical_columns_follow_the_japanese_line_breaking_rules() {
+    // Columns four ems long. An opening bracket doesn't end a column, so 「 starts the second;
+    // a small kana and a closing bracket don't start one, so き goes down with ゃ」 into the third.
+    let mut doc = vertical_page(content_of_two_columns(), "");
+    let edit = text::replace_block(&mut doc, 0, 0, "あいう「えおかきゃ」");
+    if cleonpdf_fonts::document_japanese_font().is_none() {
+        assert!(edit.is_err(), "{edit:?}");
+        return;
+    }
+    edit.unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["あいう", "「えおか", "きゃ」"], "{lines:?}");
+    // A paragraph the rules can't break anywhere still breaks where the column is full.
+    let mut doc = vertical_page(content_of_two_columns(), "");
+    text::replace_block(&mut doc, 0, 0, "。。。。。。").unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.chars().count()).sum::<usize>(), 6, "{lines:?}");
+    assert!(lines.len() >= 2 && lines.iter().all(|l| !l.text.is_empty()), "{lines:?}");
 }
 
 fn content_of_two_columns() -> &'static str {
