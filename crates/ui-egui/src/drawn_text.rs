@@ -569,9 +569,9 @@ pub(crate) struct Columns {
 /// A column's characters and its cells (characters, top, galley), before it is placed.
 type LaidColumn = (Range<usize>, Vec<(Range<usize>, f32, Arc<egui::Galley>)>);
 
-/// Lay `text` out in columns `length` long (a column breaks between any two characters when it is
-/// full, and at a line break), `pitch` apart, the first against the right edge of a box at least
-/// `min_width` wide.
+/// Lay `text` out in columns `length` long (a full column breaks where the Japanese line-breaking
+/// rules allow, as the writer breaks it, and at a line break), `pitch` apart, the first against
+/// the right edge of a box at least `min_width` wide.
 pub(crate) fn columns(ctx: &egui::Context, text: &str, format: &egui::TextFormat, length: f32, pitch: f32, min_width: f32) -> Columns {
     let text = cap(text);
     let em = format.font_id.size.max(1.0);
@@ -607,10 +607,26 @@ pub(crate) fn columns(ctx: &egui::Context, text: &str, format: &egui::TextFormat
         while chars.get(end).is_some_and(|m| is_mark(*m)) {
             end += 1;
         }
-        if !cells.is_empty() && y + em > length + 0.01 {
-            laid.push((start..i, std::mem::take(&mut cells)));
-            start = i;
-            y = 0.0;
+        while !cells.is_empty() && y + em > length + 0.01 {
+            // Break where the Japanese line-breaking rules allow, as the writer does
+            // (`cleonpdf_fonts::kinsoku`): the cells from there on start the next column, which
+            // is checked again (what was pushed out may fill it).
+            let at = cleonpdf_fonts::kinsoku::break_before(0, cells.len(), |k| {
+                let before = k.checked_sub(1).and_then(|p| cells.get(p)).and_then(|(r, _, _)| chars.get(r.end.checked_sub(1)?));
+                let after = match cells.get(k) {
+                    Some((r, _, _)) => chars.get(r.start),
+                    None => Some(&c),
+                };
+                matches!((before, after), (Some(b), Some(a)) if cleonpdf_fonts::kinsoku::may_break(*b, *a))
+            });
+            let rest = if at < cells.len() { cells.split_off(at) } else { Vec::new() };
+            let next = rest.first().map_or(i, |(r, _, _)| r.start);
+            laid.push((start..next, std::mem::replace(&mut cells, rest)));
+            start = next;
+            for (n, cell) in cells.iter_mut().enumerate() {
+                cell.1 = n as f32 * em;
+            }
+            y = cells.len() as f32 * em;
         }
         cells.push((i..end, y, galley(c)));
         y += em;
@@ -700,9 +716,30 @@ mod vertical_tests {
     }
 
     #[test]
+    fn full_columns_break_where_the_japanese_rules_allow() {
+        // Three cells a column, as the writer breaks them: a full stop doesn't start a column, so
+        // き goes down with it; an opening bracket doesn't end one, a small kana and a closing
+        // bracket don't start one.
+        with_columns("日本語縦書き。", 30.0, |l| {
+            assert_eq!(l.columns.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), [0..3, 3..5, 5..7]);
+            // The pushed-out cells start their column at the top.
+            let tops: Vec<f32> = l.columns[2].2.iter().map(|c| c.rect.top()).collect();
+            assert_eq!(tops, [0.0, 10.0]);
+            assert_eq!(l.caret(5)[0].y, 0.0, "before き: the top of column three");
+        });
+        with_columns("あいう「えおかきゃ」", 40.0, |l| {
+            assert_eq!(l.columns.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), [0..3, 3..7, 7..10]);
+        });
+        // Nowhere to break: broken where full, and every character still laid out once.
+        with_columns("。。。。。", 20.0, |l| {
+            assert_eq!(l.columns.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), [0..2, 2..4, 4..5]);
+        });
+    }
+
+    #[test]
     fn columns_run_down_and_right_to_left() {
         // Three characters a column, the second column 15 to the left of the first.
-        with_columns("日本語縦書き。", 30.0, |l| {
+        with_columns("日本語縦書き文", 30.0, |l| {
             assert_eq!(l.columns.len(), 3);
             assert_eq!(l.columns.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), [0..3, 3..6, 6..7]);
             let x = |n: usize| l.columns[n].1.center().x;
@@ -712,7 +749,7 @@ mod vertical_tests {
             // of a column, under it.
             let [a, b] = l.caret(1);
             assert!((a.y - 10.0).abs() < 0.01 && (b.y - a.y).abs() < 0.01 && b.x > a.x, "{a:?} {b:?}");
-            assert!((l.caret(7)[0].y - 10.0).abs() < 0.01, "after 。 at the top of column three");
+            assert!((l.caret(7)[0].y - 10.0).abs() < 0.01, "after 文 at the top of column three");
             // Clicks: the top half of 語 is before it, the bottom half after.
             let c = l.columns[0].1.center().x;
             assert_eq!(l.index_at(Pos2::new(c, 22.0)), 2);

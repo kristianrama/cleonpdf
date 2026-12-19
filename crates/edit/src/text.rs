@@ -2419,8 +2419,8 @@ pub(crate) fn rewrite_block_with_limit(
 /// Rewrite a paragraph of vertical (WMode 1) text: its text in columns top to bottom, the
 /// columns right to left, in the craft-fonts Japanese face embedded for vertical writing
 /// (`Identity-V`, its vertical glyph forms and advances), from the first column's pen with the
-/// paragraph's column spacing. A column breaks between any two characters when it is full, and
-/// at a line break. A single column grows down to the page's margin; a paragraph keeps its
+/// paragraph's column spacing. A full column breaks where the Japanese line-breaking rules allow
+/// ([`vertical_columns`]), and at a line break. A single column grows down to the page's margin; a paragraph keeps its
 /// columns' length.
 fn rewrite_vertical_block(
     doc: &mut Document,
@@ -2477,21 +2477,7 @@ fn rewrite_vertical_block(
     } / k;
     let length = if length.is_finite() { length.max(size) } else { size };
     let spacing = if o.state.char_spacing.is_finite() { o.state.char_spacing } else { 0.0 };
-    let mut columns: Vec<Vec<&cleonpdf_fonts::VerticalGlyph>> = Vec::new();
-    for segment in &segments {
-        let mut column = Vec::new();
-        let mut used = 0.0;
-        for g in segment {
-            let down = g.advance * size + spacing;
-            if !column.is_empty() && used + down > length + 0.01 {
-                columns.push(std::mem::take(&mut column));
-                used = 0.0;
-            }
-            column.push(g);
-            used += down;
-        }
-        columns.push(column);
-    }
+    let columns = vertical_columns(&segments, |g| g.advance * size + spacing, length);
     // One CID per distinct glyph and its text.
     let mut index: HashMap<(&str, u32), u16> = HashMap::new();
     let mut mappings = Vec::new();
@@ -2559,6 +2545,47 @@ fn rewrite_vertical_block(
     block_ops.push(Op::new("Q", vec![]));
     put_block(doc, p, &streams, &pieces, &ops, lines, members, block_ops, res, Some(fonts_res))?;
     Ok(LineEdit { substituted: Some(format!("{} (vertical)", face.family)) })
+}
+
+/// Fill columns `length` long with shaped `segments` (one per line break), each glyph taking
+/// `down` of a column. A full column breaks where the Japanese line-breaking rules allow
+/// ([`cleonpdf_fonts::kinsoku`]): no full stop, comma, closing bracket or small kana at a
+/// column's top, no opening bracket at its foot, never inside a cluster; the column before is
+/// left short.
+fn vertical_columns(
+    segments: &[Vec<cleonpdf_fonts::VerticalGlyph>],
+    down: impl Fn(&cleonpdf_fonts::VerticalGlyph) -> f64,
+    length: f64,
+) -> Vec<Vec<&cleonpdf_fonts::VerticalGlyph>> {
+    use cleonpdf_fonts::kinsoku;
+    let mut columns: Vec<Vec<&cleonpdf_fonts::VerticalGlyph>> = Vec::new();
+    for segment in segments {
+        // A break before glyph `k`: not inside a cluster (a glyph with no text continues the one
+        // before), and as the rules allow between the characters on either side.
+        let may_break_before = |k: usize| {
+            let Some(after) = segment.get(k).and_then(|g| g.text.chars().next()) else { return false };
+            let before = segment.get(..k).unwrap_or_default().iter().rev().find_map(|g| g.text.chars().last());
+            before.is_none_or(|b| kinsoku::may_break(b, after))
+        };
+        let mut start = 0usize;
+        let mut used = 0.0;
+        let mut i = 0usize;
+        while let Some(g) = segment.get(i) {
+            let d = down(g);
+            if i > start && used + d > length + 0.01 {
+                let at = kinsoku::break_before(start, i, may_break_before);
+                columns.push(segment.get(start..at).unwrap_or_default().iter().collect());
+                start = at;
+                // What was pushed out starts the next column; glyph `i` is measured again.
+                used = segment.get(start..i).unwrap_or_default().iter().map(&down).sum();
+                continue;
+            }
+            used += d;
+            i += 1;
+        }
+        columns.push(segment.get(start..).unwrap_or_default().iter().collect());
+    }
+    columns
 }
 
 /// Put a paragraph's new operators (`block_ops`, inside their own `q`/`Q`) where its first line
