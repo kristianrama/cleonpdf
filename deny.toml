@@ -44,24 +44,13 @@ ignore = [
     # private-key operations use aws-lc-rs on native targets and are refused in the browser
     # (ADR-0009). Revisit when a fixed `rsa` ships.
     { id = "RUSTSEC-2023-0071", reason = "rsa is used for verification only (ADR-0009)" },
-    # proc-macro-error is unmaintained (no vulnerability). It reaches the tree as a proc macro of
-    # winprint's fmt-derive (craft-print's Windows spooler), so it runs at compile time on Windows
-    # and is not in the binary.
-    { id = "RUSTSEC-2024-0370", reason = "compile-time proc macro of winprint's fmt-derive (craft-print Windows printing, #1107)" },
-    # zvariant, zvariant_derive and zbus_names are unmaintained (no vulnerability): zbus 6 merged
-    # them into itself. They reach the tree through zbus 5, which egui's Linux accessibility
-    # (accesskit_unix, still on zbus 5 in its latest release, 0.24.1) needs; cleonpdf-platform
-    # pins the same zbus 5 so the app carries one copy. Moving our own zbus to 6 alone would add
-    # a second D-Bus stack and keep these crates. Revisit when accesskit moves to zbus 6.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5, required by egui's accesskit_unix (no zbus 6 release)" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5, required by egui's accesskit_unix (no zbus 6 release)" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5, required by egui's accesskit_unix (no zbus 6 release)" },
-    # chrono is unmaintained (no vulnerability; chronotope/chrono#1768). CleonPDF no longer uses
-    # it (the engine reads the local UTC offset with jiff, and lopdf is built without its chrono
-    # dates); it remains only in winprint's build-dependencies (sigstore, for its PDFium
-    # download, which craft-print turns off), compiled into a Windows build script, never into
-    # CleonPDF. Remove with the reqwest exception below, when winprint makes those optional.
-    { id = "RUSTSEC-2026-0543", reason = "chrono only in winprint's build-dependencies (sigstore); not in CleonPDF" },
+    # Unmaintained-crate notices (no vulnerability) are reported only for crates the workspace
+    # depends on directly (cargo-deny's default `unmaintained = "workspace"`), so transitive ones
+    # need no entry here. Still in the tree, for whoever widens that scope: proc-macro-error
+    # (RUSTSEC-2024-0370, a compile-time proc macro of winprint's fmt-derive, #1107); zvariant,
+    # zbus_names and zvariant_derive (RUSTSEC-2026-0370/0371/0372, via the zbus 5 that egui's
+    # accesskit_unix needs, which cleonpdf-platform shares); chrono (RUSTSEC-2026-0543, only in
+    # winprint's build-dependencies through sigstore).
 ]
 
 # egui's default UI fonts (Ubuntu-Light, Hack, emoji-icon-font): font licences on the AGENTS.md
