@@ -4,6 +4,8 @@
 //! categories; [`sanitize`] removes all of them. Every removal makes the next save a full
 //! rewrite, so the earlier revision (which still holds the data) leaves the file.
 
+use std::collections::HashSet;
+
 use cleonpdf_content::Matrix;
 use cleonpdf_cos::{Dict, Document, ObjRef, Object};
 
@@ -247,11 +249,21 @@ pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
                 }
                 Hidden::Bookmarks => sub(doc, &cat, b"Outlines").map_or(0, |o| outline_len(doc, o.get(b"First"), 0)),
                 Hidden::LinksActionsScripts => {
+                    let listed = listed_annotations(doc);
                     count_sub(b"Link")
                         + usize::from(cat.get(b"OpenAction").is_some_and(|a| doc.resolve(a).as_dict().is_some()))
-                        + usize::from(cat.contains(b"AA"))
-                        + pages.iter().filter(|p| p.dict.contains(b"AA")).count()
-                        + annots.iter().filter(|a| a.contains(b"AA") || (a.name(b"Subtype") == Some(b"Widget") && a.contains(b"A"))).count()
+                        // additional actions wherever a full save keeps them: the catalog, pages,
+                        // annotations, and fields no page lists (a nest too deep counts as one, as
+                        // its removal is refused)
+                        + owners(doc, &[b"AA"]).map_or(1, |(held, _)| held.iter().sum())
+                        // a primary action that only action removal takes out (one with `/AA` is
+                        // counted through it)
+                        + annots.iter().filter(|a| has_primary_action(a) && !a.contains(b"AA")).count()
+                        // fields no page lists (a listed widget is counted with the annotations above)
+                        + field_dicts(doc)
+                            .into_iter()
+                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&r)) && d.contains(b"A") && !d.contains(b"AA"))
+                            .count()
                         + sub(doc, &names, b"JavaScript").map_or(0, |t| name_tree_len(doc, &t, 0))
                 }
                 Hidden::PrivateData => {
@@ -315,6 +327,275 @@ fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
     found.into_iter().collect()
 }
 
+/// The annotations the pages list by reference.
+fn listed_annotations(doc: &Document) -> HashSet<ObjRef> {
+    cleonpdf_model::pages(doc).iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| a.as_ref()).collect()
+}
+
+/// Keys whose dictionary values map names a producer chooses to objects (resources, glyph
+/// procedures, named destinations, role and class maps, private data by application). A name
+/// there may be spelt like an owned entry (a font called `/AA`), so these maps are walked but
+/// never stripped. Ported from PdfCraft's owner sweep.
+const NAME_MAPS: [&[u8]; 14] = [
+    b"Font",
+    b"XObject",
+    b"ExtGState",
+    b"ColorSpace",
+    b"Pattern",
+    b"Shading",
+    b"Properties",
+    b"CharProcs",
+    b"Dests",
+    b"RoleMap",
+    b"ClassMap",
+    b"Colorants",
+    b"Schema",
+    b"PieceInfo",
+];
+
+/// How deep the owner sweep follows dictionaries and arrays written in place.
+const MAX_DIRECT_DEPTH: usize = 64;
+
+/// What a dictionary is to the owner sweep.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Held {
+    /// An object that may own a swept entry.
+    Owner,
+    /// A [`NAME_MAPS`] map: its keys are names, its values owners.
+    Map,
+    /// An appearance dictionary (`/AP`): its dictionary values map appearance states.
+    Appearances,
+}
+
+impl Held {
+    fn child(self, key: &[u8]) -> Held {
+        match self {
+            Held::Owner if NAME_MAPS.contains(&key) => Held::Map,
+            Held::Owner if key == b"AP" => Held::Appearances,
+            Held::Appearances => Held::Map,
+            _ => Held::Owner,
+        }
+    }
+}
+
+/// Indirect objects that hold a swept entry, each with the role it was reached in.
+type Holders = Vec<(ObjRef, Held)>;
+
+/// The objects reachable from the catalog (what a full save keeps) that hold one of `keys`
+/// outside a name map, and how many dictionaries hold each key. Each object is read at most once
+/// per [`Held`] role, so a shared or cyclic graph costs one step per object.
+fn owners(doc: &Document, keys: &[&[u8]]) -> Result<(Vec<usize>, Holders), RedactError> {
+    let mut held = vec![0usize; keys.len()];
+    let mut holders = Vec::new();
+    let Some(root) = doc.root() else { return Ok((held, holders)) };
+    let mut next = vec![(root, Held::Owner)];
+    let mut seen = HashSet::new();
+    while let Some((r, role)) = next.pop() {
+        if !seen.insert((r, role)) {
+            continue;
+        }
+        if find_owned(&doc.get(r), role, keys, &mut held, &mut next, 0)? {
+            holders.push((r, role));
+        }
+    }
+    Ok((held, holders))
+}
+
+/// Counts the dictionaries in `o` (and what it holds in place) that hold one of `keys`, and
+/// queues the indirect objects it names. Returns whether any key was found.
+fn find_owned(o: &Object, role: Held, keys: &[&[u8]], held: &mut [usize], next: &mut Vec<(ObjRef, Held)>, depth: usize) -> Result<bool, RedactError> {
+    if depth > MAX_DIRECT_DEPTH {
+        return Err(RedactError::TooDeep);
+    }
+    let (d, role) = match o {
+        Object::Ref(r) => {
+            next.push((*r, role));
+            return Ok(false);
+        }
+        Object::Array(a) => {
+            let mut found = false;
+            for v in a {
+                found |= find_owned(v, Held::Owner, keys, held, next, depth + 1)?;
+            }
+            return Ok(found);
+        }
+        Object::Dict(d) => (d, role),
+        // A stream's dictionary is never a name map.
+        Object::Stream(s) => (&s.dict, Held::Owner),
+        _ => return Ok(false),
+    };
+    let mut found = false;
+    if role != Held::Map {
+        for (i, k) in keys.iter().enumerate() {
+            if d.contains(k)
+                && let Some(n) = held.get_mut(i)
+            {
+                *n = n.saturating_add(1);
+                found = true;
+            }
+        }
+    }
+    for (k, v) in d.iter() {
+        found |= find_owned(v, role.child(k), keys, held, next, depth + 1)?;
+    }
+    Ok(found)
+}
+
+/// Removes `keys` from `o` and from what it holds in place, outside name maps. [`owners`] has
+/// already refused anything nested past the depth limit.
+fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
+    if depth > MAX_DIRECT_DEPTH {
+        return;
+    }
+    let (d, role) = match o {
+        Object::Array(a) => {
+            for v in a {
+                strip_owned(v, Held::Owner, keys, depth + 1);
+            }
+            return;
+        }
+        Object::Dict(d) => (d, role),
+        Object::Stream(s) => (&mut s.dict, Held::Owner),
+        _ => return,
+    };
+    if role != Held::Map {
+        for k in keys {
+            d.remove(k);
+        }
+    }
+    let names: Vec<Vec<u8>> = d.iter().filter(|(_, v)| matches!(v, Object::Array(_) | Object::Dict(_))).map(|(k, _)| k.clone()).collect();
+    for k in names {
+        if let Some(v) = d.get_mut(&k) {
+            strip_owned(v, role.child(&k), keys, depth + 1);
+        }
+    }
+}
+
+/// The form-field dictionaries under `/AcroForm /Fields` (through `/Kids`), each once. A field's
+/// own `/A` acts when its widgets are used, so action removal must reach it as well as the
+/// widgets the pages list. A field object, and an indirect `/Kids` array, is entered once however
+/// many parents name it, so a cyclic or shared graph ends. The walk stops descending past
+/// [`MAX_DIRECT_DEPTH`] (removal refuses such a nest).
+fn field_dicts(doc: &Document) -> Vec<(Option<ObjRef>, Dict)> {
+    let Some((_, cat)) = catalog(doc) else { return Vec::new() };
+    let mut seen = HashSet::new();
+    let mut entries = |o: Option<&Object>, depth: usize| -> Vec<(Option<ObjRef>, Dict, usize)> {
+        let Some(o) = o else { return Vec::new() };
+        if o.as_ref().is_some_and(|r| !seen.insert(r)) {
+            return Vec::new();
+        }
+        doc.resolve(o)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| Some((e.as_ref(), doc.resolve(&e).as_dict().cloned()?, depth)))
+            .collect()
+    };
+    let mut todo = entries(sub(doc, &cat, b"AcroForm").as_ref().and_then(|af| af.get(b"Fields")), 0);
+    let mut listed = HashSet::new();
+    let mut fields = Vec::new();
+    while let Some((r, d, depth)) = todo.pop() {
+        if r.is_some_and(|r| !listed.insert(r)) {
+            continue;
+        }
+        if depth < MAX_DIRECT_DEPTH {
+            todo.extend(entries(d.get(b"Kids"), depth + 1));
+        }
+        fields.push((r, d));
+    }
+    fields
+}
+
+/// Removes `/A` from every field dictionary, direct ones included: the spec lets a field be
+/// written in place in `/Fields` or `/Kids`, and such a field has no object to update, so the
+/// array that holds it is rewritten instead. Only what changed is written, and an object keeps its
+/// kind. Bounded like the rest of the walk for a malformed nest.
+fn strip_field_actions(doc: &mut Document, cat: &mut Dict) -> Result<(), RedactError> {
+    let acro_ref = cat.get(b"AcroForm").and_then(Object::as_ref);
+    let Some(mut acro) = cat.get(b"AcroForm").map(|o| (*doc.resolve(o)).clone()).filter(|o| o.as_dict().is_some()) else { return Ok(()) };
+    let Some(fields_obj) = acro.as_dict().and_then(|d| d.get(b"Fields")).cloned() else { return Ok(()) };
+    let fields_ref = fields_obj.as_ref();
+    let mut seen = HashSet::new();
+    seen.extend(fields_ref);
+    let mut fields = (*doc.resolve(&fields_obj)).clone();
+    if !strip_field_array(doc, &mut fields, 0, &mut seen)? {
+        return Ok(());
+    }
+    match fields_ref {
+        Some(r) => doc.set(r, fields),
+        None => {
+            if let Some(d) = acro.as_dict_mut() {
+                d.set(b"Fields".to_vec(), fields);
+            }
+            match acro_ref {
+                Some(r) => doc.set(r, acro),
+                None => {
+                    cat.set(b"AcroForm".to_vec(), acro);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Strips `/A` from the fields listed in `array`, and from their `/Kids` below. Returns whether
+/// `array` itself changed (a field written in place was rewritten); indirect fields and `/Kids`
+/// arrays are written where they are, and only when something in them changed.
+fn strip_field_array(doc: &mut Document, array: &mut Object, depth: usize, seen: &mut HashSet<ObjRef>) -> Result<bool, RedactError> {
+    // Past the limit a deeper `/A` would stay in the file while the removal reported success.
+    if depth > MAX_DIRECT_DEPTH {
+        return Err(RedactError::FieldDepth);
+    }
+    let Object::Array(items) = array else { return Ok(false) };
+    let mut changed = false;
+    for item in items.iter_mut() {
+        // A field, or a `/Kids` array, named more than once is stripped once: revisiting its
+        // subtree for every occurrence is exponential in a small, crafted field graph.
+        if let Some(r) = item.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let mut field = (*doc.resolve(item)).clone();
+        let Some(dict) = field.as_dict_mut() else { continue };
+        let mut edited = dict.remove(b"A").is_some();
+        if let Some(kids) = dict.get(b"Kids").cloned() {
+            // A child list may be an indirect array: it is edited in place, or the actions in it
+            // would stay in the file while the walk reported them removed.
+            let kids_ref = kids.as_ref();
+            if kids_ref.is_none_or(|r| seen.insert(r)) {
+                let mut list = (*doc.resolve(&kids)).clone();
+                if strip_field_array(doc, &mut list, depth + 1, seen)? {
+                    match kids_ref {
+                        Some(r) => doc.set(r, list),
+                        None => {
+                            dict.set(b"Kids".to_vec(), list);
+                            edited = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !edited {
+            continue;
+        }
+        match item.as_ref() {
+            Some(r) => doc.set(r, field),
+            None => {
+                *item = field;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether an annotation's `/A` is one action removal takes out: a widget's.
+fn has_primary_action(d: &Dict) -> bool {
+    d.contains(b"A") && d.name(b"Subtype") == Some(b"Widget")
+}
+
 /// Remove the chosen categories. Returns what was removed per category.
 pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let counts = scan(doc);
@@ -359,6 +640,22 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
         let mut kept = Vec::new();
         for a in list {
             let Some(r) = a.as_ref() else {
+                let mut a = a;
+                // A direct annotation goes like an indirect one, and holds its own actions: they
+                // are removed from the entry kept in the array.
+                if let Object::Dict(d) = &a
+                    && drop_annot(d)
+                {
+                    continue;
+                }
+                if which.contains(&Hidden::LinksActionsScripts)
+                    && let Object::Dict(d) = &mut a
+                {
+                    if has_primary_action(d) {
+                        d.remove(b"A");
+                    }
+                    d.remove(b"AA");
+                }
                 kept.push(a);
                 continue;
             };
@@ -367,10 +664,12 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
             if removed.contains(&r) || (d.name(b"Subtype") == Some(b"Popup") && parent_gone) {
                 continue;
             }
-            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || (d.name(b"Subtype") == Some(b"Widget") && d.contains(b"A"))) {
+            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || has_primary_action(&d)) {
                 doc.update_dict(r, |d| {
+                    if has_primary_action(d) {
+                        d.remove(b"A");
+                    }
                     d.remove(b"AA");
-                    d.remove(b"A");
                 })?;
             }
             kept.push(a);
@@ -421,6 +720,7 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
                     cat.remove(b"OpenAction");
                 }
                 cat.remove(b"AA");
+                strip_field_actions(doc, &mut cat)?;
                 if let Some(n) = names.as_mut() {
                     n.remove(b"JavaScript");
                 }
@@ -466,6 +766,17 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
         cat.set(b"Names".to_vec(), Object::Dict(n));
     }
     doc.set(root, Object::Dict(cat));
+    // Additional actions on every object a full save keeps that still holds them: fields no page
+    // lists (their keystroke, format, validate and calculate scripts), widgets only a field names,
+    // and anything else (ported from PdfCraft's owner sweep). It reads the catalog as written above.
+    if which.contains(&Hidden::LinksActionsScripts) {
+        let keys: [&[u8]; 1] = [b"AA"];
+        for (r, role) in owners(doc, &keys)?.1 {
+            let mut o = (*doc.get(r)).clone();
+            strip_owned(&mut o, role, &keys, 0);
+            doc.set(r, o);
+        }
+    }
     if done.is_empty() {
         return Err(RedactError::NothingToApply);
     }

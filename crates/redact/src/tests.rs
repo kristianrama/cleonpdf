@@ -1220,5 +1220,54 @@ fn a_cmap_with_a_dropped_codespace_range_fails_closed() {
     assert!(matches!(result, Err(RedactError::DroppedCodespace(1))), "{result:?}");
 }
 
+/// What Remove Hidden Information's scan counts as links, actions and scripts.
+fn action_count(doc: &Document) -> usize {
+    crate::sanitize::scan(doc).into_iter().find(|(h, _)| *h == crate::sanitize::Hidden::LinksActionsScripts).map_or(0, |(_, n)| n)
+}
+
+/// A field's own actions act when its widgets are used: a parent field no page lists keeps its
+/// keystroke script in `/AA` and a primary action in `/A`, and a field written in place in
+/// `/Fields` keeps its `/A`. Removing actions takes all three out of the file, and the scan counts
+/// them (PdfCraft's owner sweep and field walk).
+#[test]
+fn actions_of_fields_no_page_lists_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let form = |a: &str| {
+        pdf(vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R << /FT /Tx /T (direct) {a} >>] >> >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+            stream("", b""),
+            format!("<< /FT /Tx /T (parent) /Kids [6 0 R] {a} /AA << /K << /S /JavaScript /JS (KEY_PAYLOAD) >> >> >>").into_bytes(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [0 0 10 10] >>".to_vec(),
+        ])
+    };
+    let mut doc = form("/A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >>");
+    assert_eq!(action_count(&doc), 2, "the parent (its /A counted with its /AA) and the direct field's /A");
+    assert_eq!(action_count(&form("")), 1, "the parent's /AA");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "a field's primary action is still in the file");
+    assert!(!saved_holds(&doc, b"KEY_PAYLOAD"), "a field's keystroke script is still in the file");
+    assert_eq!(action_count(&doc), 0);
+}
+
+/// An annotation written in place in a page's `/Annots` holds its actions itself: removing actions
+/// clears them from the entry kept in the array, and a direct link goes like an indirect one.
+#[test]
+fn actions_of_direct_annotations_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 9 9] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> /AA << /E << /S /JavaScript /JS (ENTER_PAYLOAD) >> >> >> << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A << /S /URI /URI (LINK_PAYLOAD) >> >>] >>".to_vec(),
+        stream("", b""),
+    ]);
+    assert_eq!(action_count(&doc), 2, "the widget (its /A counted with its /AA) and the link");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for payload in [&b"SCRIPT_PAYLOAD"[..], b"ENTER_PAYLOAD", b"LINK_PAYLOAD"] {
+        assert!(!saved_holds(&doc, payload), "{} is still in the file", String::from_utf8_lossy(payload));
+    }
+}
+
 mod annotation_geometry;
 mod image_xmp;
