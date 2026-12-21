@@ -1091,3 +1091,4 @@ fn a_cmap_with_a_dropped_codespace_range_fails_closed() {
 }
 
 mod annotation_geometry;
+mod image_xmp;
