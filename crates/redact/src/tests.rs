@@ -1463,6 +1463,34 @@ fn a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip() {
     }
 }
 
+/// Bookmarks kept when only links, actions and scripts are removed keep where they go, not what
+/// they run: a script or web link goes, a jump with a script chained after it keeps only the jump,
+/// a plain jump stays, and the scan counts the three that go (ported from PdfCraft).
+#[test]
+fn bookmarks_that_stay_lose_their_scripts_but_keep_their_jumps() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>".to_vec(),
+        b"<< /Title (Script) /Parent 5 0 R /Next 7 0 R /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+        b"<< /Title (Chained) /Parent 5 0 R /Prev 6 0 R /Next 8 0 R /A << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript /JS (CHAINED_PAYLOAD) >> >> >>".to_vec(),
+        b"<< /Title (Web) /Parent 5 0 R /Prev 7 0 R /Next 9 0 R /A << /S /URI /URI (https://example.org/WEB_PAYLOAD) >> >>".to_vec(),
+        b"<< /Title (Jump) /Parent 5 0 R /Prev 8 0 R /A << /S /GoTo /D [3 0 R /Fit] >> >>".to_vec(),
+    ]);
+    assert_eq!(action_count(&doc), 3);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for payload in [&b"SCRIPT_PAYLOAD"[..], b"CHAINED_PAYLOAD", b"WEB_PAYLOAD"] {
+        assert!(!saved_holds(&doc, payload), "{} is still in the file", String::from_utf8_lossy(payload));
+    }
+    let item = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
+    assert_eq!(item(7).get(b"A").and_then(Object::as_dict).and_then(|a| a.name(b"S")), Some(&b"GoTo"[..]), "the chained jump keeps its jump");
+    assert!(item(9).contains(b"A"), "a plain jump stays");
+    assert!(doc.get(doc.root().unwrap()).as_dict().unwrap().contains(b"Outlines"), "the bookmarks stay");
+}
+
 mod annotation_geometry;
 mod generations;
 mod image_xmp;
