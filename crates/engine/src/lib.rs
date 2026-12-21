@@ -847,6 +847,25 @@ impl Document {
 /// pop-up as PDF (`about:blank`), another browser-internal address, or a bare "Untitled". Such a
 /// title says less than the file name, so the file name is shown instead. An address is one
 /// word: "About: our company" is a real title.
+/// Refuse to sign a rebuilt file, not edited since, whose page can show an object the signed file
+/// leaves out (PdfCraft #6759). The page is drawn from the damaged bytes, which the renderer
+/// rebuilds on its own, while signing writes the object graph rebuilt here. They differ where the
+/// file holds two generations of one object number
+/// ([`cleonpdf_cos::Document::rebuilt_with_unsettled_generations`]): the renderer draws the one a
+/// reference names, and the graph keeps the last. Any other rebuilt file signs as before. Once the
+/// file is saved, or edited, the page shows the rewrite that is signed.
+fn shows_what_is_signed(d: &Document, cos: &cleonpdf_cos::Document) -> Result<(), EditError> {
+    if !cos.rebuilt_with_unsettled_generations() || cos.is_modified() {
+        return Ok(());
+    }
+    if d.is_signed() {
+        return Err(EditError::SignedRewrite("Signing this repaired file".into()));
+    }
+    Err(EditError::Sign(
+        "this file was damaged and was repaired when it was opened: save it first, then sign the saved file, so the signature covers the repaired file the page shows".into(),
+    ))
+}
+
 fn is_placeholder_title(title: &str) -> bool {
     let t = title.trim().to_lowercase();
     let address = !t.contains(char::is_whitespace) && ["about:", "blob:", "data:"].iter().any(|p| t.starts_with(p));
@@ -3867,11 +3886,17 @@ impl Session {
     pub fn save_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let Some(editor) = doc.editor.as_ref() else { return Ok(doc.bytes.clone()) };
-        if !editor.cos.is_modified() {
+        // A file rebuilt from object headers that holds two generations of one number is written
+        // whole, edited or not: appended to, it would reopen as the same damaged file, whose page
+        // can show an object the rebuilt graph leaves out (PdfCraft #6759). A signed one keeps
+        // its bytes.
+        let rewrite = editor.cos.rebuilt_with_unsettled_generations() && !doc.is_signed();
+        if !editor.cos.is_modified() && !rewrite {
             return Ok(editor.cos.bytes().clone());
         }
         let opts = SaveOptions { mod_date: self.now().map(cleonpdf_cos::pdf_date), ..SaveOptions::default() };
-        guard(|| write_incremental(&editor.cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+        let write = |cos: &cleonpdf_cos::Document| if rewrite { write_full(cos, &opts) } else { write_incremental(cos, &opts) };
+        guard(|| write(&editor.cos)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 
     /// A compact, garbage-collected rewrite (Save As ▸ "Optimized" / Reduce File Size groundwork).
@@ -4652,6 +4677,7 @@ impl Session {
         let d = self.get(doc).ok_or(EditError::NoDocument)?;
         // Encrypted documents are signed under their permissions (the signer checks them).
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        shows_what_is_signed(d, &editor.cos)?;
         Ok(SignJob { cos: editor.cos.clone(), date: self.signing_date(), generation: d.edit_generation() })
     }
 
@@ -4691,6 +4717,7 @@ impl Session {
     pub fn timestamp_document(&self, doc: DocId, tsa: &dyn cleonpdf_sign::TimestampAuthority, date: String) -> Result<Arc<Vec<u8>>, EditError> {
         let d = self.get(doc).ok_or(EditError::NoDocument)?;
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        shows_what_is_signed(d, &editor.cos)?;
         let date = if date.is_empty() { self.signing_date() } else { date };
         Ok(Arc::new(cleonpdf_sign::timestamp_document(&editor.cos, tsa, &date)?))
     }

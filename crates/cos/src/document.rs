@@ -108,6 +108,8 @@ pub struct Document {
     /// See [`Self::xref_oddities`].
     xref_oddities: Arc<Vec<(u64, u32)>>,
     repair_log: Arc<Vec<String>>,
+    /// See [`Self::rebuilt_with_unsettled_generations`].
+    unsettled_generations: bool,
     cache: Arc<Mutex<HashMap<u32, Arc<Object>>>>,
     objstms: Arc<Mutex<HashMap<u32, Arc<ObjStm>>>>,
     stream_limit: usize,
@@ -223,6 +225,7 @@ impl Document {
             revisions: Arc::new(Vec::new()),
             xref_oddities: Arc::default(),
             repair_log: Arc::new(Vec::new()),
+            unsettled_generations: false,
             cache: Arc::default(),
             objstms: Arc::default(),
             stream_limit: crate::object::MAX_DECODED,
@@ -287,6 +290,7 @@ impl Document {
             revisions: Arc::new(Vec::new()),
             xref_oddities: Arc::default(),
             repair_log: Arc::new(Vec::new()),
+            unsettled_generations: false,
             cache: Arc::default(),
             objstms: Arc::default(),
             stream_limit: stream_limit.min(crate::object::MAX_DECODED),
@@ -573,6 +577,16 @@ impl Document {
 
     pub fn repair_log(&self) -> &[String] {
         &self.repair_log
+    }
+
+    /// Whether the cross-reference index was rebuilt from object headers and the file holds more
+    /// than one generation of some object number (`4 0 obj` and a later `4 1 obj`). This document
+    /// keeps one object per number (the last header), and reads it whatever generation a
+    /// reference gives, while another reader (the renderer) may draw the one whose generation a
+    /// reference names: what a page shows can then differ from what a save or a signature writes
+    /// (PdfCraft #6759, craft-libs #2240).
+    pub fn rebuilt_with_unsettled_generations(&self) -> bool {
+        self.unsettled_generations
     }
 
     /// Add a line to [`Self::repair_log`]: a leniency applied while reading that the user should
@@ -1194,6 +1208,7 @@ impl Document {
         let mut entries: BTreeMap<u32, XrefEntry> = BTreeMap::new();
         let mut i = 0;
         let mut objstms = Vec::new();
+        let mut unsettled = false;
         while i < data.len() {
             // Object headers start at a line start (or after whitespace).
             let at_start = i == 0 || is_whitespace(data[i - 1]) || data[i - 1] == b'>';
@@ -1206,7 +1221,13 @@ impl Document {
                     let num = std::str::from_utf8(n).ok().and_then(|s| s.parse::<u32>().ok());
                     let generation = std::str::from_utf8(g).ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
                     if let Some(num) = num {
-                        entries.insert(num, XrefEntry::InFile { offset: i as u64, generation });
+                        // A later header of another generation replaces the earlier one here.
+                        if let Some(XrefEntry::InFile { generation: earlier, .. }) =
+                            entries.insert(num, XrefEntry::InFile { offset: i as u64, generation })
+                            && earlier != generation
+                        {
+                            unsettled = true;
+                        }
                         objstms.push(num);
                     }
                     i = lx.pos;
@@ -1266,7 +1287,11 @@ impl Document {
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());
+        self.unsettled_generations = unsettled;
         log.push(format!("rebuilt cross-reference index from {} object headers", self.entries.len()));
+        if unsettled {
+            log.push("the file holds more than one generation of some objects; the last of each is read".into());
+        }
         Ok(())
     }
 }
@@ -1439,6 +1464,39 @@ mod tests {
         edited.update_dict(ObjRef::new(1, 0), |d| d.set(b"Lang".to_vec(), Object::String(crate::PdfString::literal("en")))).unwrap();
         assert!(edited.is_modified() && !doc.is_modified(), "clone is an independent snapshot");
         assert!(doc.get(ObjRef::new(1, 0)).as_dict().unwrap().get(b"Lang").is_none());
+    }
+
+    /// A file rebuilt from object headers that holds `4 0 obj` and a later `4 1 obj`: one slot
+    /// is kept per number, and the document says so (PdfCraft #6759). Two headers of the same
+    /// generation, or a file whose cross-reference table reads, don't set it.
+    #[test]
+    fn a_rebuild_that_meets_two_generations_of_a_number_says_so() {
+        let file = |second_generation: u16, xref: bool| {
+            let mut pdf = String::from(
+                "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+                 3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>\nendobj\n4 0 obj\n(first)\nendobj\n",
+            );
+            pdf.push_str(&format!("4 {second_generation} obj\n(second)\nendobj\n"));
+            if xref {
+                let offsets: Vec<usize> =
+                    ["1 0 obj", "2 0 obj", "3 0 obj", &format!("4 {second_generation} obj")].iter().map(|h| pdf.rfind(h).unwrap_or(0)).collect();
+                let at = pdf.len();
+                pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+                for (i, o) in offsets.iter().enumerate() {
+                    let generation = if i == 3 { second_generation } else { 0 };
+                    pdf.push_str(&format!("{o:010} {generation:05} n \n"));
+                }
+                pdf.push_str(&format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n"));
+            } else {
+                pdf.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n");
+            }
+            Document::open(Arc::new(pdf.into_bytes())).unwrap()
+        };
+        let doc = file(1, false);
+        assert!(doc.rebuilt_with_unsettled_generations());
+        assert_eq!(doc.get(ObjRef::new(4, 0)).as_string().map(|s| s.bytes.clone()), Some(b"second".to_vec()), "the last header is read");
+        assert!(!file(0, false).rebuilt_with_unsettled_generations(), "one generation, repeated");
+        assert!(!file(1, true).rebuilt_with_unsettled_generations(), "not rebuilt");
     }
 
     #[test]
