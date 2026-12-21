@@ -1357,5 +1357,95 @@ fn a_deeply_chained_open_action_does_not_stop_the_unreached_action_sweep() {
     assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
+/// How many empty clips (`ET 0 0 m W n`) follow a text object in `content`.
+fn text_empty_clips(content: &str) -> usize {
+    cleonpdf_content::parse(content.as_bytes())
+        .ops
+        .windows(4)
+        .filter(|ops| ops[0].is("ET") && ops[1].is("m") && ops[2].is("W") && ops[3].is("n"))
+        .count()
+}
+
+/// PdfCraft #3123: removing the last glyph of a text clipping path must not unmask later artwork.
+/// An empty clip is needed only when redaction removes the last clipping glyph: surviving clipping
+/// runs keep their mask, while painted runs and originally empty shows add none.
+#[test]
+fn clipping_text_keeps_surviving_runs_and_ignores_painted_runs() {
+    for (runs, empty) in [
+        ("7 Tr (TITLE) Tj", true),
+        ("4 Tr (TITLE) Tj", true),
+        ("7 Tr (TI) Tj (TLE) Tj", true),
+        ("7 Tr (TITLE) Tj 0 Tr 0 100 Td (BODY) Tj", true),
+        ("0 Tr (TITLE) Tj 7 Tr 0 100 Td (MASK) Tj", false),
+        ("7 Tr (TITLE) Tj 0 100 Td (MASK) Tj", false),
+        ("7 Tr (TITLEMASK) Tj", false),
+        ("0 Tr (TITLE) Tj", false),
+        ("7 Tr [] TJ", false),
+    ] {
+        let src = format!("q BT /F1 10 Tf 10 100 Td {runs} ET 0 0 1 rg 0 0 300 300 re f Q");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 35.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        let c = content(&doc, 0);
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
+        if runs.contains("MASK") {
+            assert!(c.contains("MASK"), "{c}");
+        }
+    }
+}
+
+/// All clipping outlines accumulate until ET, including those shown inside q/Q. Removing inner
+/// runs must keep an empty mask unless another clipping run survives.
+#[test]
+fn clipping_text_accumulates_across_q() {
+    for (runs, empty) in [
+        ("q (TITLE) Tj Q", true),
+        ("q q (TITLE) Tj Q Q", true),
+        ("(TITLE) Tj q 0 100 Td (MASK) Tj Q", false),
+        ("0 100 Td (MASK) Tj q 0 -100 Td (TITLE) Tj Q", false),
+        ("(TITLE) Tj Q", true), // A stray Q restores nothing.
+    ] {
+        let src = format!("BT /F1 10 Tf 7 Tr 10 100 Td {runs} ET");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 40.0, 110.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 5);
+        let c = content(&reopen(&doc), 0);
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
+    }
+}
+
+/// Clipping state follows a text object across content-stream pieces, including an inherited
+/// rendering mode, and resets before a later text object with a surviving mask.
+#[test]
+fn clipping_title_state_crosses_streams_but_resets_at_bt() {
+    let mut doc = one_page(b"q 7 Tr BT /F1 10 Tf 10 100 Td (TI) Tj", "", vec![]);
+    let tail = doc.add(Object::Stream(cleonpdf_cos::Stream::from_raw(
+        Dict::new(),
+        b"(TLE) Tj ET 0 0 1 rg 0 0 300 300 re f Q q BT /F1 10 Tf 7 Tr 10 200 Td (MASK) Tj ET 0 1 0 rg 0 0 300 300 re f Q".to_vec(),
+    )));
+    let page = cleonpdf_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| {
+        let first = d.get(b"Contents").unwrap().clone();
+        d.set(b"Contents".to_vec(), Object::Array(vec![first, Object::Ref(tail)]));
+    })
+    .unwrap();
+    mark(&mut doc, 0, &[[5.0, 95.0, 40.0, 110.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 5);
+    let c = content(&reopen(&doc), 0);
+    assert_eq!(text_empty_clips(&c), 1, "{c}");
+    assert!(c.contains("MASK"), "the second text object keeps its clip: {c}");
+}
+
+/// Hidden-text cleanup shares the redaction interpreter and must keep an empty clip when it
+/// removes every glyph of a clipping title, so the artwork after it stays masked.
+#[test]
+fn hidden_clipping_text_keeps_an_empty_clip() {
+    let mut doc = one_page(b"q BT /F1 10 Tf 7 Tr 10 100 Td (TITLE) Tj ET 0 0 1 rg 0 0 300 300 re f Q", "", vec![]);
+    crate::sanitize::remove_hidden(&mut doc, &[crate::sanitize::Hidden::HiddenText]).unwrap();
+    let c = content(&reopen(&doc), 0);
+    assert!(!c.contains("TITLE"), "{c}");
+    assert_ne!(text_empty_clips(&c), 0, "{c}");
+}
+
 mod annotation_geometry;
 mod image_xmp;

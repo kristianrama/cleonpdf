@@ -387,6 +387,9 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
     let mut path_box: Option<[f64; 4]> = None;
     let mut clip = false;
     let mut forced_change = false;
+    // Text clipping accumulates over every show in a BT/ET object, even across stream pieces.
+    // Removing its last clipping glyph must not expose the artwork it masked (PdfCraft #3123).
+    let (mut clip_removed, mut clip_kept) = (false, false);
 
     // The streams are one content stream in pieces, which may be split between any two tokens
     // (ISO 32000-2 §7.8.2): an operator's operands can end one piece and the operator start the
@@ -514,8 +517,26 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                     }
                 }
                 b"BT" => {
+                    (clip_removed, clip_kept) = (false, false);
                     tm = Matrix::IDENTITY;
                     tlm = Matrix::IDENTITY;
+                }
+                b"ET" => {
+                    if scope.mode == Mode::Apply && clip_removed && !clip_kept {
+                        // An ET with no glyphs leaves the clip unchanged in other readers: intersect
+                        // it with an empty path instead. This stays outside a new q/Q so it lasts for
+                        // exactly the original graphics-state scope.
+                        ops.push(op);
+                        // A move-only subpath has no segments to scan-convert; a closed zero-area
+                        // rectangle can keep the pixel at the transformed origin.
+                        ops.push(Op::new("m", vec![num(0.0); 2]));
+                        ops.push(Op::new("W", vec![]));
+                        ops.push(Op::new("n", vec![]));
+                        changed = true;
+                        (clip_removed, clip_kept) = (false, false);
+                        continue;
+                    }
+                    (clip_removed, clip_kept) = (false, false);
                 }
                 b"Tf" => {
                     gs.size = op.num(1).unwrap_or(gs.size);
@@ -591,6 +612,10 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                         out.dropped_codes = true;
                     }
                     let (new_items, removed) = show(scope, &gs, &mut tm, &items);
+                    if (4..=7).contains(&gs.render_mode) {
+                        clip_removed |= removed > 0;
+                        clip_kept |= new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
+                    }
                     if removed == 0 {
                         ops.push(op);
                         continue;
