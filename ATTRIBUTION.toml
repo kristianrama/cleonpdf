@@ -228,7 +228,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Lithuanian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
-sha256 = "2ea773707e10b695c7fc92648c8a25d68281c25c4a5f831d6f9977658a225ee4"
+sha256 = "b7f6d14f9bb798bf8146c7406362b78dda5082b510374e4ce21a178eaf99c3e7"
 
 [[asset]]
 path = "assets/icons/accessibility.svg"
