@@ -165,6 +165,11 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
         }
         scope.hidden_layers = off.clone();
         let out = process(doc, &mut scope, &data, &resources, Matrix::IDENTITY);
+        // What the content draws past the saved-state limit can't be followed: removing hidden
+        // content from it would be a guess, so the page is refused (PdfCraft #10335).
+        if write && out.too_deep {
+            return Err(RedactError::GraphicsStateTooDeep(pi + 1));
+        }
         let blocks = scope.layer_blocks;
         total += out.residue + blocks + report.glyphs;
         if !write {

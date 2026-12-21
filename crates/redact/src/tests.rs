@@ -1043,6 +1043,35 @@ fn redacting_every_inheriting_page_retires_the_parent_resources() {
         assert_eq!(under(&mut saved, page, &[[0.0, 190.0, 300.0, 220.0]]), 0);
     }
 }
+/// PdfCraft #10335: content that saves the graphics state deeper than the stack the redaction
+/// keeps is refused, not followed with ever more memory, and the proof counts it; content within
+/// the stack is redacted as before.
+#[test]
+fn content_saving_the_graphics_state_too_deep_is_refused() {
+    let depth = |levels: usize| {
+        let mut content = b"q ".repeat(levels);
+        content.extend_from_slice(b"BT /F1 12 Tf 100 100 Td (SECRET) Tj ET ");
+        content.extend(b"Q ".repeat(levels));
+        content
+    };
+    let rect = [[90.0, 90.0, 200.0, 120.0]];
+    let mut doc = one_page(&depth(100), "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    apply(&mut doc, None).expect("within the stack");
+    assert!(!content(&doc, 0).contains("SECRET"));
+
+    let deep = depth(crate::interp::MAX_GS_STACK + 1);
+    let mut doc = one_page(&deep, "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    let result = apply(&mut doc, None);
+    assert_eq!(result.unwrap_err(), RedactError::GraphicsStateTooDeep(1));
+    let mut doc = one_page(&deep, "", vec![]);
+    assert!(under(&mut doc, 0, &rect) >= 1, "the proof counts what it can't follow");
+    // Sanitize can't tell what is hidden past the limit either: it refuses the page.
+    let mut doc = one_page(&deep, "", vec![]);
+    assert_eq!(crate::sanitize::sanitize(&mut doc).unwrap_err(), RedactError::GraphicsStateTooDeep(1));
+}
+
 /// A CMap with a codespace range the font parser can't keep (five bytes) makes the page's text a
 /// guess: apply refuses while a mark is pending.
 #[test]
