@@ -61,6 +61,11 @@ the shared rule, encryption and Office→PDF are sub-cases and Word export is lo
 
 In order. Each item names its entry in [gaps.md](gaps.md).
 
+**Owner's plan of 2026-12-21:** 0.4.5 first, a patch with every fix and small item still open
+(the list is in the ROADMAP.md progress log of that day), then 0.5.0 from the week of
+2026-12-28, whose scope is OCR in the major languages (gap 7: accents, Cyrillic, CJK, deskew and
+rotation). The list below is the longer-term order.
+
 1. **Convert and share:** Create PDF from Office and a Word export that keeps layout (gap 8, #773).
    Encrypted output that Acrobat opens shipped with #836 (#774).
 2. **Fix the crash and wrong-result reports** filed against shipped features (gap 6). The first
