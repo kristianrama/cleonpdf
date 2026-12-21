@@ -258,7 +258,7 @@ pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
                         + owners(doc, &[b"AA"]).map_or(1, |(held, _)| held.iter().sum())
                         // a primary action that only action removal takes out (one with `/AA` is
                         // counted through it)
-                        + annots.iter().filter(|a| has_primary_action(a) && !a.contains(b"AA")).count()
+                        + annots.iter().filter(|a| primary_action_only(a)).count()
                         // fields no page lists (a listed widget is counted with the annotations above)
                         + field_dicts(doc)
                             .into_iter()
@@ -591,9 +591,17 @@ fn strip_field_array(doc: &mut Document, array: &mut Object, depth: usize, seen:
     Ok(changed)
 }
 
-/// Whether an annotation's `/A` is one action removal takes out: a widget's.
+/// Whether an annotation's `/A` is an action (a Screen's as much as a widget's). A Movie
+/// annotation's is not: it says whether and how its movie plays, and playing is the default
+/// (ISO 32000, movie annotations), so taking out `/A false` would turn playback on (PdfCraft #9437).
 fn has_primary_action(d: &Dict) -> bool {
-    d.contains(b"A") && d.name(b"Subtype") == Some(b"Widget")
+    d.contains(b"A") && d.name(b"Subtype") != Some(b"Movie")
+}
+
+/// Whether an annotation holds a primary action (`/A`) that only action removal takes out: links
+/// go whole, and one with `/AA` is counted through it.
+fn primary_action_only(d: &Dict) -> bool {
+    has_primary_action(d) && !d.contains(b"AA") && d.name(b"Subtype") != Some(b"Link")
 }
 
 /// Remove the chosen categories. Returns what was removed per category.

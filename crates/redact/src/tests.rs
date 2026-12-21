@@ -1269,5 +1269,44 @@ fn actions_of_direct_annotations_are_removed() {
     }
 }
 
+/// A Screen annotation's `/A` is an action like a widget's: removing actions takes it out of the
+/// file. A Movie annotation's `/A` says whether its movie plays, not what to do: the scan doesn't
+/// count it and the removal keeps it, beside the `/AA` that goes, so `/A false` doesn't turn
+/// playback on (PdfCraft #9437).
+#[test]
+fn a_screens_action_goes_and_a_movies_play_setting_stays() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let movies = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R << /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >> 7 0 R] >>"
+            )
+            .into_bytes(),
+            stream("", b""),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>").into_bytes(),
+            b"<< /Type /Annot /Subtype /Screen /Rect [0 0 9 9] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+        ])
+    };
+    let mut doc = movies("/A false");
+    assert_eq!(action_count(&doc), action_count(&movies("")), "a play setting counts as no action");
+    assert_eq!(action_count(&doc), 3, "two movies' /AA and the Screen's /A");
+
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "the Screen's action is still in the file");
+    let page = doc.get(ObjRef::new(3, 0)).as_dict().cloned().unwrap();
+    let direct = page.get(b"Annots").and_then(Object::as_array).and_then(|a| a.get(2)).and_then(Object::as_dict).cloned().unwrap();
+    for (what, d) in [
+        ("indirect", doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap()),
+        ("with /AA", doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap()),
+        ("direct", direct),
+    ] {
+        assert_eq!(d.get(b"A"), Some(&Object::Bool(false)), "the {what} movie lost its play setting");
+        assert!(!d.contains(b"AA"), "the {what} movie keeps its additional actions");
+    }
+}
+
 mod annotation_geometry;
 mod image_xmp;
