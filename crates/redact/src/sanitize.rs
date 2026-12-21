@@ -28,7 +28,8 @@ pub enum Hidden {
     Bookmarks,
     /// Links, actions (open action, additional actions) and document JavaScript.
     LinksActionsScripts,
-    /// Private data of other applications (`/PieceInfo`).
+    /// Private data of other applications (`/PieceInfo`), and page thumbnails (`/Thumb`), which a
+    /// producer stores as a picture of the page as it was.
     PrivateData,
 }
 
@@ -253,11 +254,65 @@ pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
                         + annots.iter().filter(|a| a.contains(b"AA") || (a.name(b"Subtype") == Some(b"Widget") && a.contains(b"A"))).count()
                         + sub(doc, &names, b"JavaScript").map_or(0, |t| name_tree_len(doc, &t, 0))
                 }
-                Hidden::PrivateData => usize::from(cat.contains(b"PieceInfo")) + pages.iter().filter(|p| p.dict.contains(b"PieceInfo")).count(),
+                Hidden::PrivateData => {
+                    usize::from(cat.contains(b"PieceInfo"))
+                        + pages.iter().filter(|p| p.dict.contains(b"PieceInfo")).count()
+                        + page_thumbnails(doc).len()
+                }
             };
             (h, n)
         })
         .collect()
+}
+
+/// The pages that hold a thumbnail (`/Thumb`), a picture of the page as it was whatever was removed
+/// from it since (PdfCraft #6749). Only a page's own entry is one: elsewhere `/Thumb` can be a name
+/// a producer chose (a collection item's field), so it is not swept from every dictionary.
+///
+/// The page tree's leaves come from the page walk, which also finds leaves without `/Type /Page`.
+/// That walk stops at its limits and skips pages outside the tree, and a full save still keeps
+/// such a page when something else names it (a destination), so every object of the file that
+/// says it is a page is looked at as well, and so is every leaf of a page tree node (one with
+/// `/Type /Pages`, or reached from the catalog's `/Pages`) that has no other `/Type`. A `/Kids`
+/// array elsewhere (a form field's widgets) does not name pages.
+fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
+    let mut found: std::collections::BTreeSet<ObjRef> = cleonpdf_model::pages(doc)
+        .into_iter()
+        .filter(|p| p.dict.contains(b"Thumb") && matches!(p.dict.name(b"Type"), None | Some(b"Page")))
+        .map(|p| p.obj)
+        .collect();
+    let mut nodes: Vec<ObjRef> =
+        doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.get(b"Pages")).and_then(Object::as_ref)).into_iter().collect();
+    for num in doc.object_numbers() {
+        let r = ObjRef::new(num, doc.generation(num));
+        let obj = doc.get(r);
+        let Some(d) = obj.as_dict() else { continue };
+        if d.name(b"Type") == Some(b"Page") && d.contains(b"Thumb") {
+            found.insert(r);
+        }
+        if d.name(b"Type") == Some(b"Pages") {
+            nodes.push(r);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    while let Some(node) = nodes.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        let obj = doc.get(node);
+        let Some(kids) = obj.as_dict().and_then(|d| d.get(b"Kids")) else { continue };
+        let kids = doc.resolve(kids);
+        for kid in kids.as_array().into_iter().flatten().filter_map(Object::as_ref) {
+            let child = doc.get(kid);
+            let Some(k) = child.as_dict() else { continue };
+            if k.contains(b"Kids") {
+                nodes.push(kid);
+            } else if k.contains(b"Thumb") && matches!(k.name(b"Type"), None | Some(b"Page")) {
+                found.insert(kid);
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// Remove the chosen categories. Returns what was removed per category.
@@ -372,6 +427,15 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
             }
             Hidden::PrivateData => {
                 cat.remove(b"PieceInfo");
+                for page in page_thumbnails(doc) {
+                    if page == root {
+                        cat.remove(b"Thumb");
+                        continue;
+                    }
+                    doc.update_dict(page, |d| {
+                        d.remove(b"Thumb");
+                    })?;
+                }
             }
             Hidden::HiddenLayers if !off.is_empty() => {
                 // The off layers leave the configuration (their content is gone already).
