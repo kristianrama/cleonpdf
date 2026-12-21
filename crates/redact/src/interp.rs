@@ -614,7 +614,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                     let (new_items, removed) = show(scope, &gs, &mut tm, &items);
                     if (4..=7).contains(&gs.render_mode) {
                         clip_removed |= removed > 0;
-                        clip_kept |= new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
+                        clip_kept |= shows_an_outline(&gs.font, &new_items);
                     }
                     if removed == 0 {
                         ops.push(op);
@@ -681,6 +681,20 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         out.streams.push(changed.then(|| serialize_ops(&ops)));
     }
     out
+}
+
+/// Whether the strings of a show's `items` hold a glyph that can have an outline: one whose text
+/// isn't known, or is something other than white space. A space adds nothing to a text clip, so a
+/// clipping show that keeps only spaces keeps no clip, and the text object still needs its empty
+/// one (PdfCraft #10307).
+fn shows_an_outline(font: &Metrics, items: &[Object]) -> bool {
+    items.iter().any(|item| match item {
+        Object::String(s) => font
+            .codes(&s.bytes)
+            .into_iter()
+            .any(|(code, _)| font.text_of(code).is_none_or(|text| text.is_empty() || !text.chars().all(char::is_whitespace))),
+        _ => false,
+    })
 }
 
 /// Lay out a shown string (or `TJ` array) glyph by glyph, advancing `tm`. Returns the `TJ`
