@@ -2269,6 +2269,8 @@ action wizard	Start	Iniciar
 	The signature could not be read ({}).	No se ha podido leer la firma ({}).
 	CleonPDF can't check this signature yet: {}.	CleonPDF todavía no puede comprobar esta firma: {}.
 	The signature uses the legacy adbe.x509.rsa_sha1 format.	La firma usa el formato antiguo adbe.x509.rsa_sha1.
+	The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.	El /SubFilter de la firma dice que es separada, pero lleva contenido firmado propio, que una firma separada no debe llevar.
+	The signature signs the document's SHA-1 digest (the legacy adbe.pkcs7.sha1 format), so only SHA-1 binds it to the document.	La firma firma el resumen SHA-1 del documento (el formato antiguo adbe.pkcs7.sha1), así que solo SHA-1 la vincula al documento.
 # What was read leniently on the way, each sentence worded where the reading happens.
 	The signature is BER-encoded (indefinite lengths) rather than DER; it was read leniently.	La firma está codificada en BER (longitudes indefinidas) en vez de en DER; se ha leído con indulgencia.
 	The signed content is a constructed (segmented) OCTET STRING, as BER allows; it was read anyway.	El contenido firmado es un OCTET STRING construido (segmentado), como permite BER; se ha leído igualmente.

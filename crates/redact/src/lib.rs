@@ -50,6 +50,10 @@ pub enum RedactError {
         "page {0} shows text in a font whose CMap has codespace ranges CleonPDF could not read, so it cannot tell which text a string holds while a redaction mark is pending; nothing was changed"
     )]
     DroppedCodespace(usize),
+    /// The page's content saves the graphics state deeper than the interpreter keeps
+    /// (4096 saved states), so what it draws after that can't be followed (PdfCraft #10335).
+    #[error("page {0} saves the graphics state more than 4096 levels deep, so what it draws can't be followed; nothing was changed")]
+    GraphicsStateTooDeep(usize),
     /// An annotation's position cannot be judged. Keeping it could leave its text or appearance
     /// in a supposedly redacted file, so the caller must repair or remove it before applying.
     #[error(
@@ -505,6 +509,9 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
         }
         if out.dropped_codes {
             return Err(RedactError::DroppedCodespace(pi + 1));
+        }
+        if out.too_deep {
+            return Err(RedactError::GraphicsStateTooDeep(pi + 1));
         }
         doomed_xobjects.extend_from_slice(&out.doomed);
         let mut new_list = list.clone();

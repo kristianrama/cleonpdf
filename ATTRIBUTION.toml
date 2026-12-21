@@ -74,7 +74,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Spanish UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
-sha256 = "d68443acf29744c152f6a0597c76d8919e0b81f482325ae70a6be921e95e0725"
+sha256 = "0c629e230b2ec5d871e0ac74542644e9aa78c1a933e22bfe0677ab0fe96d8c46"
 
 [[asset]]
 path = "crates/ui-egui/src/i18n/fr.tsv"
@@ -228,7 +228,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Lithuanian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
-sha256 = "2ea773707e10b695c7fc92648c8a25d68281c25c4a5f831d6f9977658a225ee4"
+sha256 = "b7f6d14f9bb798bf8146c7406362b78dda5082b510374e4ce21a178eaf99c3e7"
 
 [[asset]]
 path = "assets/icons/accessibility.svg"

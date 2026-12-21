@@ -74,8 +74,16 @@ pub(crate) struct Output {
     /// Apply mode met text in a font whose CMap dropped codespace ranges while a redaction region
     /// was in force: which text its strings hold is a guess, so the operation must fail closed.
     pub dropped_codes: bool,
+    /// A `q` went past [`MAX_GS_STACK`] (PdfCraft #10335): what the content draws after it can't
+    /// be followed. Apply refuses the page; verification and sanitizing count it once.
+    pub too_deep: bool,
     pub tag_changes: Vec<(ObjRef, ObjRef, HashSet<i64>, HashSet<i64>)>,
 }
+
+/// How many graphics states the interpreter saves (`q`) before it stops following the content.
+/// Each saved state is a copy of the whole state, so content of nothing but `q` would otherwise
+/// grow memory without bound (PdfCraft #10335).
+pub(crate) const MAX_GS_STACK: usize = 4096;
 
 pub(crate) struct Scope<'a> {
     pub rects: &'a [[f64; 4]],
@@ -484,6 +492,16 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                 clip = false;
             }
             match o {
+                // The stack is bounded; content that goes deeper fails closed (PdfCraft #10335).
+                b"q" if stack.len() >= MAX_GS_STACK => {
+                    if !std::mem::replace(&mut out.too_deep, true) && scope.mode != Mode::Apply {
+                        if scope.everywhere() {
+                            scope.layer_blocks += 1;
+                        } else {
+                            out.residue += 1;
+                        }
+                    }
+                }
                 b"q" => stack.push(gs.clone()),
                 b"Q" => {
                     if let Some(g) = stack.pop() {
@@ -814,6 +832,7 @@ fn xobject(
             out.residue += inner.residue;
             out.vertical |= inner.vertical;
             out.dropped_codes |= inner.dropped_codes;
+            out.too_deep |= inner.too_deep;
             out.doomed.extend_from_slice(&inner.doomed);
             out.tag_changes.extend(inner.tag_changes);
             if scope.mode == Mode::Verify {
@@ -825,6 +844,9 @@ fn xobject(
             }
             let mut dict = s.dict.clone();
             dict.remove(b"Length");
+            // The form's own XMP packet describes it as it drew before, and may carry a thumbnail
+            // of it (`xmp:Thumbnails`), as an image's may (PdfCraft #7981).
+            dict.remove(b"Metadata");
             // Rebuild the copy's /Resources whenever inner content gained or lost an XObject, so a
             // `Do` the copy no longer makes stops keeping the original image or form reachable.
             if !inner.xobjects.is_empty() || !inner.replaced.is_empty() {
