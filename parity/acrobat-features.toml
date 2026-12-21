@@ -5680,8 +5680,8 @@ milestone = "M8"
 status = "shipped"
 commands = ["redact.apply"]
 tools = ["redact_apply"]
-evidence = ["crates/redact/src/tests.rs::glyphs_under_a_mark_go_and_the_rest_stays_put", "crates/redact/src/tests.rs::kerning_spacing_scaling_and_line_operators_are_honoured", "crates/redact/src/tests.rs::rotated_text_and_composite_fonts", "crates/redact/src/tests.rs::shared_form_xobjects_are_copied_not_changed"]
-notes = "TJ displacement keeps the rest in place; simple, composite (CMaps), Type 3 fonts"
+evidence = ["crates/redact/src/tests.rs::glyphs_under_a_mark_go_and_the_rest_stays_put", "crates/redact/src/tests.rs::kerning_spacing_scaling_and_line_operators_are_honoured", "crates/redact/src/tests.rs::rotated_text_and_composite_fonts", "crates/redact/src/tests.rs::shared_form_xobjects_are_copied_not_changed", "crates/redact/src/tests.rs::clipping_text_keeps_surviving_runs_and_ignores_painted_runs", "crates/redact/src/tests.rs::a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip"]
+notes = "TJ displacement keeps the rest in place; simple, composite (CMaps), Type 3 fonts. A text object in a clipping mode (4-7) whose every outline glyph is removed ends with an explicit empty clip, so the artwork it masked stays masked in readers that treat a glyphless text clip as none (Poppler; PdfCraft #3123, #10307). Type 3 glyphs are not told apart there (PdfCraft's later refinement)."
 
 [[feature]]
 id = "protect.redact-image-pixels"
@@ -5692,8 +5692,8 @@ milestone = "M8"
 status = "shipped"
 commands = ["redact.apply"]
 tools = ["redact_apply"]
-evidence = ["crates/redact/src/tests.rs::images_are_removed_or_have_their_pixels_cleared"]
-notes = "covered pixels cleared in a copy; DCT/JPX/JBIG2/CCITT images removed whole"
+evidence = ["crates/redact/src/tests.rs::images_are_removed_or_have_their_pixels_cleared", "crates/redact/src/tests/generations.rs::a_redacted_image_listed_under_another_generation_leaves_the_file", "crates/redact/src/tests/generations.rs::a_redacted_image_listed_by_a_form_drawn_outside_the_mark_leaves_the_file"]
+notes = "covered pixels cleared in a copy; DCT/JPX/JBIG2/CCITT images removed whole. A removed image is unlinked from the page tree's resources and from the forms that list it without drawing it, under any generation (cos reads an object by number; PdfCraft #10123), so a full save drops its samples."
 
 [[feature]]
 id = "protect.redact-vectors"
@@ -5776,8 +5776,8 @@ milestone = "M8"
 status = "shipped"
 commands = ["protect.remove_hidden"]
 tools = ["doc_hidden_info", "doc_remove_hidden"]
-evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/ui-egui/tests/ui_group/redact.rs::removing_hidden_information_and_sanitizing", "crates/automation/tests/automation.rs::removing_hidden_information_through_tools", "crates/redact/src/tests.rs::page_thumbnails_go_with_private_data_and_sanitize"]
-notes = "metadata, attachments, comments, form fields (flattened), hidden text, hidden layers, bookmarks, links/actions/scripts, private data (page thumbnails included, PdfCraft #6749); overlapping objects and cropped content pending"
+evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/ui-egui/tests/ui_group/redact.rs::removing_hidden_information_and_sanitizing", "crates/automation/tests/automation.rs::removing_hidden_information_through_tools", "crates/redact/src/tests.rs::page_thumbnails_go_with_private_data_and_sanitize", "crates/redact/src/tests.rs::actions_of_fields_no_page_lists_are_removed", "crates/redact/src/tests.rs::actions_of_annotations_reached_only_another_way_are_removed", "crates/redact/src/tests.rs::a_screens_action_goes_and_a_movies_play_setting_stays"]
+notes = "metadata, attachments, comments, form fields (flattened), hidden text, hidden layers, bookmarks, links/actions/scripts, private data (page thumbnails included, PdfCraft #6749). Actions: /AA on every object a full save keeps (fields no page lists included), /A of fields (direct ones too), of every annotation but a Movie's (its /A is a play setting, PdfCraft #9437), of annotations written in place, and of widgets and screens only the structure tree names (PdfCraft #9438). Missing: actions of bookmarks kept when Bookmarks isn't chosen; the owner sweep takes /AA only (PdfCraft also sweeps /Metadata, /PieceInfo, /OPI, /Alternates and /AF on every object); overlapping objects and cropped content pending"
 
 [[feature]]
 id = "protect.sanitize"

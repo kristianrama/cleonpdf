@@ -58,6 +58,12 @@ values stay visible), hidden text (render modes 3 and 7, or wholly off the page)
 and private data (`/PieceInfo`, and pages' thumbnails, `/Thumb`, which picture the page as it
 was). Both make the next save a full rewrite.
 
+Links/actions/JavaScript removes `/AA` from every object a full save keeps (an owner sweep from
+the catalog, past name maps such as `/Font`; ported from PdfCraft), `/A` from every form field
+(direct ones too) and every annotation but a Movie's (whose `/A` is a play setting), including
+annotations written in place and widgets or screens only the structure tree names. Objects nested
+in place deeper than 64 levels make it fail (`TooDeep`) rather than leave an action behind.
+
 `patterns` finds phone numbers, e-mail addresses, credit card numbers (Luhn-checked), US Social
 Security numbers and dates for Search & Redact.
 
