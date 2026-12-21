@@ -264,7 +264,9 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
     if doomed.is_empty() {
         return Ok(());
     }
-    let doomed: HashSet<ObjRef> = doomed.iter().copied().collect();
+    // cos reads an object by its number alone, so `7 1 R` names the same object as `7 0 R`: a
+    // doomed XObject is matched under every generation (PdfCraft #10123).
+    let doomed: HashSet<u32> = doomed.iter().map(|r| r.num).collect();
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else { return Ok(()) };
     // Every page-tree node with a /Resources of its own, and the pages that draw through it
     // (the nearest such node above a page, or the page itself). Cycles are cut as in
@@ -294,7 +296,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
     for (node, users) in holders {
         let Some(res) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
         let mut xo = res_dict(doc, &res, b"XObject");
-        let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
+        let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r.num))).map(|(n, _)| n.to_vec()).collect();
         if names.is_empty() {
             continue;
         }

@@ -1464,4 +1464,5 @@ fn a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip() {
 }
 
 mod annotation_geometry;
+mod generations;
 mod image_xmp;
