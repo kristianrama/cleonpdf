@@ -84,13 +84,25 @@ pub(crate) fn touched(doc: &Document, resources: &Dict, before: &[u8], after: &[
     (changed, empty)
 }
 
+/// Whether `a` and `b` read the same object. cos reads an object by its number alone, so `3 1 R`
+/// reads the page `3 0 R` names, and the structure tree may name a page or form under a generation
+/// the redaction didn't use (PdfCraft #10168).
+fn same_object(a: ObjRef, b: ObjRef) -> bool {
+    a.num == b.num
+}
+
 fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, stream: Option<(ObjRef, ObjRef)>) -> Option<i64> {
+    let on_target = |pg: Option<ObjRef>| pg.is_some_and(|p| same_object(p, target));
     match &*doc.resolve(o) {
-        Object::Int(n) if page == Some(target) && stream.is_none() => Some(*n),
+        Object::Int(n) if on_target(page) && stream.is_none() => Some(*n),
         Object::Dict(m) if m.name(b"Type") == Some(b"MCR") => {
             let pg = m.get(b"Pg").and_then(Object::as_ref).or(page);
-            let stm = m.get(b"Stm").and_then(Object::as_ref);
-            (pg == Some(target) && stm == stream.map(|s| s.0)).then(|| m.int(b"MCID")).flatten()
+            let in_stream = match (m.get(b"Stm").and_then(Object::as_ref), stream) {
+                (None, None) => true,
+                (Some(stm), Some((original, _))) => same_object(stm, original),
+                _ => false,
+            };
+            (on_target(pg) && in_stream).then(|| m.int(b"MCID")).flatten()
         }
         _ => None,
     }
@@ -168,16 +180,20 @@ pub(crate) fn clean(
                 continue;
             }
             if let Some((original, replacement)) = stream.filter(|_| mcid.is_some()) {
+                // Whether the MCR's `/StmOwn` names the original form, under any generation.
+                let owned = |m: &Dict| m.get(b"StmOwn").and_then(Object::as_ref).is_some_and(|o| same_object(o, original));
                 if let Some(reference) = kid.as_ref() {
                     doc.update_dict(reference, |m| {
+                        let own = owned(m);
                         m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                        if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                        if own {
                             m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                         }
                     })?;
                 } else if let Object::Dict(m) = &mut kid {
+                    let own = owned(m);
                     m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                    if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                    if own {
                         m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                     }
                 }

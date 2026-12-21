@@ -72,3 +72,54 @@ fn a_form_that_draws_the_redacted_image_elsewhere_keeps_it() {
     let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
     assert_eq!(xo.get(b"Im"), Some(&Object::Ref(ObjRef::new(7, 0))), "the form still draws the image");
 }
+
+/// The structure tree names the redacted page, or the form rewritten from it, under another
+/// generation: cos reads the same object, so the element still loses its description and its
+/// MCR is pointed at the copy, and the secret leaves the file (PdfCraft #10168).
+#[test]
+fn structure_elements_naming_the_page_or_form_under_another_generation_are_cleaned() {
+    let content = b"/P <</MCID 0>> BDC BT /F1 10 Tf 10 200 Td (SECRET) Tj ET EMC /P <</MCID 1>> BDC BT /F1 10 Tf 10 100 Td (Public) Tj ET EMC";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /StructParents 0 /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", content),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Type /StructTreeRoot /K 8 0 R >>".to_vec(),
+        b"<< /S /Document /P 7 0 R /K [9 0 R 10 0 R] >>".to_vec(),
+        b"<< /S /P /P 8 0 R /Pg 3 1 R /ActualText (LEAK_PAGE_TAG) /K 0 >>".to_vec(),
+        b"<< /S /P /P 8 0 R /Pg 3 1 R /ActualText (Public) /K 1 >>".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[5.0, 195.0, 60.0, 212.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().tags, 1);
+    let secret = doc.get(ObjRef::new(9, 0)).as_dict().cloned().unwrap();
+    assert!(!secret.contains(b"ActualText"), "the element naming 3 1 R kept its description");
+    assert!(doc.get(ObjRef::new(10, 0)).as_dict().unwrap().contains(b"ActualText"), "untouched content keeps its tags");
+
+    let mut doc = one_page(
+        b"/Fm Do",
+        "/XObject << /Fm 7 0 R >>",
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >>",
+                b"/P <</MCID 0>> BDC BT /F1 10 Tf 10 200 Td (SECRET) Tj ET EMC /P <</MCID 1>> BDC BT /F1 10 Tf 10 100 Td (Public) Tj ET EMC",
+            ),
+            b"<< /Type /StructTreeRoot /K 9 0 R >>".to_vec(),
+            b"<< /S /Document /P 8 0 R /K [10 0 R 11 0 R] >>".to_vec(),
+            b"<< /S /P /P 9 0 R /Pg 3 0 R /ActualText (LEAK_FORM_TAG) /K 12 0 R >>".to_vec(),
+            b"<< /S /P /P 9 0 R /Pg 3 0 R /ActualText (Public) /K 13 0 R >>".to_vec(),
+            b"<< /Type /MCR /Pg 3 0 R /Stm 7 1 R /MCID 0 >>".to_vec(),
+            b"<< /Type /MCR /Pg 3 0 R /Stm 7 1 R /StmOwn 7 1 R /MCID 1 >>".to_vec(),
+        ],
+    );
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(ObjRef::new(8, 0)))).unwrap();
+    mark(&mut doc, 0, &[[5.0, 195.0, 60.0, 212.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!saved_holds(&doc, b"LEAK_FORM_TAG"), "the element whose MCR names 7 1 R kept its description");
+    assert!(!saved_holds(&doc, b"SECRET"), "an MCR naming 7 1 R kept the original form reachable");
+    let mcr = doc.get(ObjRef::new(13, 0)).as_dict().cloned().unwrap();
+    let copy = mcr.get(b"Stm").and_then(Object::as_ref).unwrap();
+    assert_ne!(copy.num, 7, "the surviving MCR points at the rewritten form");
+    assert_eq!(mcr.get(b"StmOwn").and_then(Object::as_ref), Some(copy));
+}
