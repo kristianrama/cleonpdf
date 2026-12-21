@@ -952,6 +952,23 @@ fn japanese_paragraph_uses_unicode_type3_fallback() {
     assert_eq!(text::text_blocks(&reopened, 0).unwrap()[0].text, replacement);
 }
 
+/// A horizontal Japanese paragraph rewrapped to a narrow box breaks between characters, where the
+/// Japanese line-breaking rules allow: the full stop doesn't start a line, so す goes down with
+/// it. Read back, the lines join without spaces, so the paragraph is the text that was typed.
+#[test]
+fn a_horizontal_japanese_paragraph_wraps_by_the_kinsoku_rules() {
+    if without_craft_fonts("a_horizontal_japanese_paragraph_wraps_by_the_kinsoku_rules") {
+        return;
+    }
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    let style = text::BlockStyle { width: Some(50.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("日本語の文章です。"), &style).unwrap();
+    let reopened = reopen(&doc);
+    let lines: Vec<String> = text::text_lines(&reopened, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["日本語の", "文章で", "す。"]);
+    assert_eq!(text::text_blocks(&reopened, 0).unwrap()[0].text, "日本語の文章です。");
+}
+
 /// The first `n` Japanese characters, in code point order, that every craft-fonts face can draw, so
 /// whichever face an edit picks has them all. Without craft-fonts there are no faces, every character
 /// passes, and the text is still long.

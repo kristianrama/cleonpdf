@@ -199,7 +199,8 @@ update the numbers.
   `edit.rotated-text-editing` is shipped (turned text joins, groups and rewraps along its
   baseline, keeps its angle and is edited turned in place; vertical WMode 1 text is read, edited and written
   back in columns under `edit.rtl-cjk-editing`, its columns broken by the Japanese kinsoku rules,
-  push-out only; no hanging punctuation, no kinsoku for horizontal CJK lines);
+  push-out only, and horizontal Chinese and Japanese lines break between characters by the same
+  rules (0.4.5); no hanging punctuation);
   `edit.rtl-cjk-editing`, `edit.vector-edit`, `edit.edit-object-tool` are planned. Users:
   [#766](https://github.com/storytold/pdfcraft/issues/766) (editing Arabic text),
   [#844](https://github.com/storytold/pdfcraft/issues/844) (several elements now move together on
