@@ -844,6 +844,9 @@ fn xobject(
             }
             let mut dict = s.dict.clone();
             dict.remove(b"Length");
+            // The form's own XMP packet describes it as it drew before, and may carry a thumbnail
+            // of it (`xmp:Thumbnails`), as an image's may (PdfCraft #7981).
+            dict.remove(b"Metadata");
             // Rebuild the copy's /Resources whenever inner content gained or lost an XObject, so a
             // `Do` the copy no longer makes stops keeping the original image or form reachable.
             if !inner.xobjects.is_empty() || !inner.replaced.is_empty() {

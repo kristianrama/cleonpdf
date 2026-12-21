@@ -1,4 +1,4 @@
-//! An image Apply rewrites keeps no XMP packet of the image as it was (PdfCraft #7981).
+//! An image or form Apply rewrites keeps no XMP packet of how it looked before (PdfCraft #7981).
 
 use super::*;
 
@@ -42,4 +42,29 @@ fn a_cleared_image_keeps_no_thumbnail_of_itself() {
 
     let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
     assert!(!has(&bytes, THUMB.as_bytes()), "the image's thumbnail survived Apply");
+}
+
+/// The same for a form whose text a mark covers: its rewritten copy carries none of the
+/// original's `/Metadata`, so the form's thumbnail, which shows that text, is not in the saved file.
+#[test]
+fn a_rewritten_form_keeps_no_thumbnail_of_itself() {
+    let mut doc = one_page(
+        b"/Fm Do",
+        "/XObject << /Fm 7 0 R >>",
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 300 100] /Metadata 8 0 R /Resources << /Font << /F1 5 0 R >> >>",
+                b"BT /F1 10 Tf 20 60 Td (SECRET) Tj ET",
+            ),
+            stream("/Type /Metadata /Subtype /XML", thumbnail_packet().as_bytes()),
+        ],
+    );
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(has(&before, THUMB.as_bytes()), "the fixture's packet is written before Apply");
+
+    mark(&mut doc, 0, &[[0.0, 0.0, 300.0, 100.0]], "");
+    assert_eq!(apply(&mut doc, None).map(|r| r.glyphs), Ok(6));
+
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!has(&bytes, THUMB.as_bytes()), "the form's thumbnail survived Apply");
 }
