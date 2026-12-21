@@ -293,6 +293,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
         }
     }
     let index: HashMap<ObjRef, usize> = cleonpdf_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
+    let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
     for (node, users) in holders {
         let Some(res) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
         let mut xo = res_dict(doc, &res, b"XObject");
@@ -328,6 +329,59 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
             let mut res = res;
             res.set(b"XObject".to_vec(), Object::Dict(xo));
             doc.update_dict(node, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+        }
+    }
+    unlink_from_forms(doc, &holder_nodes, &doomed)
+}
+
+/// Unlink `doomed` XObjects (by object number) from the resources of the forms reachable from the
+/// page-tree `holders`, each unless the form's own content (or a form drawing through its
+/// resources) still draws the name: a form drawn outside the marks, or one sharing a resource
+/// dictionary with the page, would otherwise keep a removed image in a full save. Fails closed
+/// when that can't be told. Each form is visited once, and the walk is bounded.
+fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<u32>) -> Result<(), RedactError> {
+    let mut pending: Vec<Dict> = holders
+        .iter()
+        .filter_map(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(resources) = pending.pop() {
+        for (_, value) in res_dict(doc, &resources, b"XObject").iter() {
+            let Some(reference) = value.as_ref() else { continue };
+            if !seen.insert(reference.num) {
+                continue;
+            }
+            if seen.len() > 1_000_000 {
+                return Err(RedactError::Residue(1));
+            }
+            let object = doc.get(reference);
+            let Object::Stream(form) = &*object else { continue };
+            if form.dict.name(b"Subtype") != Some(b"Form") {
+                continue;
+            }
+            let Some(mut res) = form.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
+            let mut xo = res_dict(doc, &res, b"XObject");
+            let names: Vec<Vec<u8>> =
+                xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r.num))).map(|(n, _)| n.to_vec()).collect();
+            if names.is_empty() {
+                pending.push(res);
+                continue;
+            }
+            // A form whose content can't be read may still draw the name: fail closed.
+            let Ok(data) = form.decoded() else { return Err(RedactError::Residue(1)) };
+            let mut pruned = false;
+            for n in names {
+                match content_draws(doc, std::slice::from_ref(&data), &xo, &n, 0, &mut HashSet::new()) {
+                    Some(true) => {}
+                    Some(false) => pruned |= xo.remove(&n).is_some(),
+                    None => return Err(RedactError::Residue(1)),
+                }
+            }
+            if pruned {
+                res.set(b"XObject".to_vec(), Object::Dict(xo));
+                doc.update_dict(reference, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
+            }
+            pending.push(res);
         }
     }
     Ok(())

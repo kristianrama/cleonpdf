@@ -35,3 +35,40 @@ fn a_redacted_image_listed_under_another_generation_leaves_the_file() {
         assert!(!saved_holds(&doc, b"TWOGENERATIONS!"), "drawn as 7 {drawn} R, the node lists 7 {listed} R: the image is still reachable");
     }
 }
+
+/// A form the page draws outside the mark lists the redacted image in its own resources without
+/// drawing it (a resource dictionary a producer shares): the form loses the entry, under the
+/// generation the page used or another, so the image leaves the file.
+#[test]
+fn a_redacted_image_listed_by_a_form_drawn_outside_the_mark_leaves_the_file() {
+    for listed in [0, 1] {
+        let mut doc = image_named_by_two_generations(0, None, Some(listed));
+        mark(&mut doc, 0, &[[0.0, 0.0, 120.0, 120.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().images_removed, 1);
+        assert!(content(&doc, 0).contains("/Fm Do"), "the form outside the mark is still drawn");
+        assert!(!saved_holds(&doc, b"TWOGENERATIONS!"), "the form lists 7 {listed} R: the image is still reachable");
+    }
+}
+
+/// A form that still draws the image (outside the mark) keeps it: only a name no content draws
+/// is unlinked.
+#[test]
+fn a_form_that_draws_the_redacted_image_elsewhere_keeps_it() {
+    let image = "/Type /XObject /Subtype /Image /Width 15 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /Im 7 0 R /Fm 8 0 R >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Im Do Q q 1 0 0 1 200 200 cm /Fm Do Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        stream(image, b"TWOGENERATIONS!"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << /XObject << /Im 7 0 R >> >>", b"q 50 0 0 50 0 0 cm /Im Do Q"),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 120.0, 120.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().images_removed, 1);
+    let form = doc.get(ObjRef::new(8, 0)).as_dict().cloned().unwrap();
+    let res = doc.resolve(form.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(xo.get(b"Im"), Some(&Object::Ref(ObjRef::new(7, 0))), "the form still draws the image");
+}
