@@ -750,11 +750,6 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
                 }
                 cat.remove(b"AA");
                 strip_field_actions(doc, &mut cat)?;
-                for r in unreached_actions(doc)? {
-                    doc.update_dict(r, |d| {
-                        d.remove(b"A");
-                    })?;
-                }
                 if let Some(n) = names.as_mut() {
                     n.remove(b"JavaScript");
                 }
@@ -804,6 +799,15 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
     // lists (their keystroke, format, validate and calculate scripts), widgets only a field names,
     // and anything else (ported from PdfCraft's owner sweep). It reads the catalog as written above.
     if which.contains(&Hidden::LinksActionsScripts) {
+        // Widgets and screens that hold an action but that neither a page nor the field walk
+        // reaches (PdfCraft #9438). The sweep follows the catalog as written above, so the open
+        // action and scripts removed there no longer count, and a chain of them nested past a
+        // walk's depth can't stop it.
+        for r in unreached_actions(doc)? {
+            doc.update_dict(r, |d| {
+                d.remove(b"A");
+            })?;
+        }
         let keys: [&[u8]; 1] = [b"AA"];
         for (r, role) in owners(doc, &keys)?.1 {
             let mut o = (*doc.get(r)).clone();
