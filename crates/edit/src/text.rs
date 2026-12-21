@@ -2017,20 +2017,40 @@ fn paragraph_separator(c: char) -> bool {
 
 /// Greedy word wrapping to `width` with `advance` giving a string's width.
 fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec<String> {
+    let mut out = wrap_words(text.split(paragraph_separator).filter(|word| !word.is_empty()), width, advance);
+    if out.len() > 1 && out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+/// Greedy wrapping of `words` (joined by single spaces) to `width`, with `advance` giving a
+/// string's width; always at least one line. A line breaks between words, and inside a word
+/// between Chinese or Japanese characters where the Japanese line-breaking rules allow
+/// ([`cleonpdf_fonts::kinsoku::split_wide`]): no full stop, comma, closing bracket or small kana
+/// starts a line and no opening bracket ends one, the characters before being pushed to the next
+/// line with it. A word that doesn't fit on a line of its own stays whole (it overflows). A line
+/// broken at a space between two such characters keeps the space at its end, so reading the
+/// paragraph back tells it from a break between characters, which joins without one.
+pub(crate) fn wrap_words<'a>(words: impl IntoIterator<Item = &'a str>, width: f64, advance: impl Fn(&str) -> f64) -> Vec<String> {
     let mut out = Vec::new();
     let mut line = String::new();
-    for word in text.split(paragraph_separator).filter(|word| !word.is_empty()) {
-        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if !line.is_empty() && advance(&candidate) > width {
-            out.push(std::mem::take(&mut line));
-            line = word.to_string();
-        } else {
-            line = candidate;
+    for word in words {
+        for (i, piece) in cleonpdf_fonts::kinsoku::split_wide(word).into_iter().enumerate() {
+            let candidate = if i == 0 && !line.is_empty() { format!("{line} {piece}") } else { format!("{line}{piece}") };
+            if !line.is_empty() && advance(&candidate) > width {
+                let mut done = std::mem::take(&mut line);
+                if i == 0 && cleonpdf_fonts::kinsoku::joins_without_space(&done, piece) {
+                    done.push(' ');
+                }
+                out.push(done);
+                line = piece.to_string();
+            } else {
+                line = candidate;
+            }
         }
     }
-    if !line.is_empty() || out.is_empty() {
-        out.push(line);
-    }
+    out.push(line);
     out
 }
 
@@ -2941,6 +2961,21 @@ mod tests {
         assert_eq!(wrap("A\u{a0}B C", 3.0, width), ["A B", "C"]);
         assert_eq!(wrap("A\u{2028}B C", 3.0, width), ["A B", "C"]);
         assert_eq!(wrap(" \tA  B\r\nC ", 3.0, width), ["A B", "C"]);
+    }
+
+    /// Horizontal Chinese and Japanese lines break between characters, where the Japanese
+    /// line-breaking rules allow: a full stop, closing bracket or small kana doesn't start a line,
+    /// an opening bracket doesn't end one, and Latin words still break only at spaces.
+    #[test]
+    fn horizontal_cjk_lines_break_between_characters_by_the_kinsoku_rules() {
+        let width = |s: &str| s.chars().count() as f64;
+        assert_eq!(wrap("日本語の文章です。", 4.0, width), ["日本語の", "文章で", "す。"], "。 is pushed out with す");
+        assert_eq!(wrap("これは「本」です", 4.0, width), ["これは", "「本」で", "す"], "「 stays with 本");
+        assert_eq!(wrap("ちょっとまって", 3.0, width), ["ちょっ", "とまっ", "て"]);
+        assert_eq!(wrap("PDF文書を編集", 5.0, width), ["PDF文書", "を編集"]);
+        assert_eq!(wrap("Hello world", 5.0, width), ["Hello", "world"]);
+        assert_eq!(wrap("日本 語", 2.0, width), ["日本 ", "語"], "a space still breaks, and stays at the line's end");
+        assert_eq!(wrap("", 2.0, width), [""]);
     }
 
     #[test]

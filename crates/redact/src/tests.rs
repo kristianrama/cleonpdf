@@ -1220,5 +1220,277 @@ fn a_cmap_with_a_dropped_codespace_range_fails_closed() {
     assert!(matches!(result, Err(RedactError::DroppedCodespace(1))), "{result:?}");
 }
 
+/// What Remove Hidden Information's scan counts as links, actions and scripts.
+fn action_count(doc: &Document) -> usize {
+    crate::sanitize::scan(doc).into_iter().find(|(h, _)| *h == crate::sanitize::Hidden::LinksActionsScripts).map_or(0, |(_, n)| n)
+}
+
+/// A field's own actions act when its widgets are used: a parent field no page lists keeps its
+/// keystroke script in `/AA` and a primary action in `/A`, and a field written in place in
+/// `/Fields` keeps its `/A`. Removing actions takes all three out of the file, and the scan counts
+/// them (PdfCraft's owner sweep and field walk).
+#[test]
+fn actions_of_fields_no_page_lists_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let form = |a: &str| {
+        pdf(vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R << /FT /Tx /T (direct) {a} >>] >> >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+            stream("", b""),
+            format!("<< /FT /Tx /T (parent) /Kids [6 0 R] {a} /AA << /K << /S /JavaScript /JS (KEY_PAYLOAD) >> >> >>").into_bytes(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [0 0 10 10] >>".to_vec(),
+        ])
+    };
+    let mut doc = form("/A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >>");
+    assert_eq!(action_count(&doc), 2, "the parent (its /A counted with its /AA) and the direct field's /A");
+    assert_eq!(action_count(&form("")), 1, "the parent's /AA");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "a field's primary action is still in the file");
+    assert!(!saved_holds(&doc, b"KEY_PAYLOAD"), "a field's keystroke script is still in the file");
+    assert_eq!(action_count(&doc), 0);
+}
+
+/// An annotation written in place in a page's `/Annots` holds its actions itself: removing actions
+/// clears them from the entry kept in the array, and a direct link goes like an indirect one.
+#[test]
+fn actions_of_direct_annotations_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 9 9] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> /AA << /E << /S /JavaScript /JS (ENTER_PAYLOAD) >> >> >> << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A << /S /URI /URI (LINK_PAYLOAD) >> >>] >>".to_vec(),
+        stream("", b""),
+    ]);
+    assert_eq!(action_count(&doc), 2, "the widget (its /A counted with its /AA) and the link");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for payload in [&b"SCRIPT_PAYLOAD"[..], b"ENTER_PAYLOAD", b"LINK_PAYLOAD"] {
+        assert!(!saved_holds(&doc, payload), "{} is still in the file", String::from_utf8_lossy(payload));
+    }
+}
+
+/// A Screen annotation's `/A` is an action like a widget's: removing actions takes it out of the
+/// file. A Movie annotation's `/A` says whether its movie plays, not what to do: the scan doesn't
+/// count it and the removal keeps it, beside the `/AA` that goes, so `/A false` doesn't turn
+/// playback on (PdfCraft #9437).
+#[test]
+fn a_screens_action_goes_and_a_movies_play_setting_stays() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let movies = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R << /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >> 7 0 R] >>"
+            )
+            .into_bytes(),
+            stream("", b""),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>").into_bytes(),
+            b"<< /Type /Annot /Subtype /Screen /Rect [0 0 9 9] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+        ])
+    };
+    let mut doc = movies("/A false");
+    assert_eq!(action_count(&doc), action_count(&movies("")), "a play setting counts as no action");
+    assert_eq!(action_count(&doc), 3, "two movies' /AA and the Screen's /A");
+
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "the Screen's action is still in the file");
+    let page = doc.get(ObjRef::new(3, 0)).as_dict().cloned().unwrap();
+    let direct = page.get(b"Annots").and_then(Object::as_array).and_then(|a| a.get(2)).and_then(Object::as_dict).cloned().unwrap();
+    for (what, d) in [
+        ("indirect", doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap()),
+        ("with /AA", doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap()),
+        ("direct", direct),
+    ] {
+        assert_eq!(d.get(b"A"), Some(&Object::Bool(false)), "the {what} movie lost its play setting");
+        assert!(!d.contains(b"AA"), "the {what} movie keeps its additional actions");
+    }
+}
+
+/// A widget and a Screen that no page lists and that `/AcroForm /Fields` doesn't reach, named only
+/// by the structure tree, are still kept by a full save: their actions are counted and removed, so
+/// the script leaves the file (PdfCraft #9438).
+#[test]
+fn actions_of_annotations_reached_only_another_way_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let doc_with = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /AcroForm << /Fields [] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >> >>".to_vec(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 10 10] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] {a} >>").into_bytes(),
+        ])
+    };
+    let mut doc = doc_with("/A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >>");
+    assert_eq!(action_count(&doc), action_count(&doc_with("")) + 2, "both actions are counted");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for r in [6, 7] {
+        assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
+    }
+    assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// The sweep for unreached widgets and screens runs on the catalog as it is written, so an open
+/// action nested deeper than a walk follows, which the same removal drops, doesn't stop the removal
+/// (PdfCraft #9438, CodeRabbit on PdfCraft #9494).
+#[test]
+fn a_deeply_chained_open_action_does_not_stop_the_unreached_action_sweep() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut chain = String::from("<< /S /JavaScript /JS (last) >>");
+    for _ in 0..70 {
+        chain = format!("<< /S /JavaScript /JS (step) /Next {chain} >>");
+    }
+    let mut doc = pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /OpenAction {chain} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >>] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+    ]);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).expect("the removal finishes");
+    assert!(!doc.get(ObjRef::new(6, 0)).as_dict().unwrap().contains(b"A"), "the unreached Screen keeps its action");
+    assert!(!saved_holds(&doc, b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// How many empty clips (`ET 0 0 m W n`) follow a text object in `content`.
+fn text_empty_clips(content: &str) -> usize {
+    cleonpdf_content::parse(content.as_bytes())
+        .ops
+        .windows(4)
+        .filter(|ops| ops[0].is("ET") && ops[1].is("m") && ops[2].is("W") && ops[3].is("n"))
+        .count()
+}
+
+/// PdfCraft #3123: removing the last glyph of a text clipping path must not unmask later artwork.
+/// An empty clip is needed only when redaction removes the last clipping glyph: surviving clipping
+/// runs keep their mask, while painted runs and originally empty shows add none.
+#[test]
+fn clipping_text_keeps_surviving_runs_and_ignores_painted_runs() {
+    for (runs, empty) in [
+        ("7 Tr (TITLE) Tj", true),
+        ("4 Tr (TITLE) Tj", true),
+        ("7 Tr (TI) Tj (TLE) Tj", true),
+        ("7 Tr (TITLE) Tj 0 Tr 0 100 Td (BODY) Tj", true),
+        ("0 Tr (TITLE) Tj 7 Tr 0 100 Td (MASK) Tj", false),
+        ("7 Tr (TITLE) Tj 0 100 Td (MASK) Tj", false),
+        ("7 Tr (TITLEMASK) Tj", false),
+        ("0 Tr (TITLE) Tj", false),
+        ("7 Tr [] TJ", false),
+    ] {
+        let src = format!("q BT /F1 10 Tf 10 100 Td {runs} ET 0 0 1 rg 0 0 300 300 re f Q");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 35.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        let c = content(&doc, 0);
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
+        if runs.contains("MASK") {
+            assert!(c.contains("MASK"), "{c}");
+        }
+    }
+}
+
+/// All clipping outlines accumulate until ET, including those shown inside q/Q. Removing inner
+/// runs must keep an empty mask unless another clipping run survives.
+#[test]
+fn clipping_text_accumulates_across_q() {
+    for (runs, empty) in [
+        ("q (TITLE) Tj Q", true),
+        ("q q (TITLE) Tj Q Q", true),
+        ("(TITLE) Tj q 0 100 Td (MASK) Tj Q", false),
+        ("0 100 Td (MASK) Tj q 0 -100 Td (TITLE) Tj Q", false),
+        ("(TITLE) Tj Q", true), // A stray Q restores nothing.
+    ] {
+        let src = format!("BT /F1 10 Tf 7 Tr 10 100 Td {runs} ET");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 40.0, 110.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 5);
+        let c = content(&reopen(&doc), 0);
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
+    }
+}
+
+/// Clipping state follows a text object across content-stream pieces, including an inherited
+/// rendering mode, and resets before a later text object with a surviving mask.
+#[test]
+fn clipping_title_state_crosses_streams_but_resets_at_bt() {
+    let mut doc = one_page(b"q 7 Tr BT /F1 10 Tf 10 100 Td (TI) Tj", "", vec![]);
+    let tail = doc.add(Object::Stream(cleonpdf_cos::Stream::from_raw(
+        Dict::new(),
+        b"(TLE) Tj ET 0 0 1 rg 0 0 300 300 re f Q q BT /F1 10 Tf 7 Tr 10 200 Td (MASK) Tj ET 0 1 0 rg 0 0 300 300 re f Q".to_vec(),
+    )));
+    let page = cleonpdf_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| {
+        let first = d.get(b"Contents").unwrap().clone();
+        d.set(b"Contents".to_vec(), Object::Array(vec![first, Object::Ref(tail)]));
+    })
+    .unwrap();
+    mark(&mut doc, 0, &[[5.0, 95.0, 40.0, 110.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 5);
+    let c = content(&reopen(&doc), 0);
+    assert_eq!(text_empty_clips(&c), 1, "{c}");
+    assert!(c.contains("MASK"), "the second text object keeps its clip: {c}");
+}
+
+/// Hidden-text cleanup shares the redaction interpreter and must keep an empty clip when it
+/// removes every glyph of a clipping title, so the artwork after it stays masked.
+#[test]
+fn hidden_clipping_text_keeps_an_empty_clip() {
+    let mut doc = one_page(b"q BT /F1 10 Tf 7 Tr 10 100 Td (TITLE) Tj ET 0 0 1 rg 0 0 300 300 re f Q", "", vec![]);
+    crate::sanitize::remove_hidden(&mut doc, &[crate::sanitize::Hidden::HiddenText]).unwrap();
+    let c = content(&reopen(&doc), 0);
+    assert!(!c.contains("TITLE"), "{c}");
+    assert_ne!(text_empty_clips(&c), 0, "{c}");
+}
+
+/// PdfCraft #10307: a space left after the redacted letters of a clipping show has no outline, so
+/// it keeps no clip: the text object still ends with the empty clip, and later artwork stays masked
+/// in every reader. A kept letter keeps its clip.
+#[test]
+fn a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip() {
+    for (runs, empty) in [("7 Tr (TITLE ) Tj", true), ("7 Tr [(TITLE) -250 ( )] TJ", true), ("7 Tr (TITLE M) Tj", false)] {
+        let src = format!("q BT /F1 10 Tf 10 100 Td {runs} ET 0 0 1 rg 0 0 300 300 re f Q");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 35.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        let c = content(&doc, 0);
+        assert!(!c.contains("TITLE"), "{runs}: {c}");
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
+    }
+}
+
+/// Bookmarks kept when only links, actions and scripts are removed keep where they go, not what
+/// they run: a script or web link goes, a jump with a script chained after it keeps only the jump,
+/// a plain jump stays, and the scan counts the three that go (ported from PdfCraft).
+#[test]
+fn bookmarks_that_stay_lose_their_scripts_but_keep_their_jumps() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>".to_vec(),
+        b"<< /Title (Script) /Parent 5 0 R /Next 7 0 R /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+        b"<< /Title (Chained) /Parent 5 0 R /Prev 6 0 R /Next 8 0 R /A << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript /JS (CHAINED_PAYLOAD) >> >> >>".to_vec(),
+        b"<< /Title (Web) /Parent 5 0 R /Prev 7 0 R /Next 9 0 R /A << /S /URI /URI (https://example.org/WEB_PAYLOAD) >> >>".to_vec(),
+        b"<< /Title (Jump) /Parent 5 0 R /Prev 8 0 R /A << /S /GoTo /D [3 0 R /Fit] >> >>".to_vec(),
+    ]);
+    assert_eq!(action_count(&doc), 3);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for payload in [&b"SCRIPT_PAYLOAD"[..], b"CHAINED_PAYLOAD", b"WEB_PAYLOAD"] {
+        assert!(!saved_holds(&doc, payload), "{} is still in the file", String::from_utf8_lossy(payload));
+    }
+    let item = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
+    assert_eq!(item(7).get(b"A").and_then(Object::as_dict).and_then(|a| a.name(b"S")), Some(&b"GoTo"[..]), "the chained jump keeps its jump");
+    assert!(item(9).contains(b"A"), "a plain jump stays");
+    assert!(doc.get(doc.root().unwrap()).as_dict().unwrap().contains(b"Outlines"), "the bookmarks stay");
+}
+
 mod annotation_geometry;
+mod generations;
 mod image_xmp;

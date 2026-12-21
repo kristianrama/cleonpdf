@@ -16,7 +16,10 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   `/W`/`/DW` (composite fonts, embedded CMaps with codespace and CID ranges), Type 3 font
   matrices, and approximations for the standard 14. A glyph goes when it overlaps an area by
   more than a fifth of its size (or a point) both ways; zero-size text goes when its origin is
-  inside;
+  inside. When every glyph that adds to a text clipping path (render modes 4–7) is removed, an
+  explicit empty clip at `ET` keeps the artwork after it hidden until the original graphics
+  state is restored (a text object with no glyphs leaves the clip unchanged in other readers);
+  a surviving clipping glyph keeps its clip;
 - **images**: fully covered → removed; partly covered → a copy with the covered pixels cleared
   (8/16-bit and 1/2/4-bit images, image masks; Flate/LZW/RL/A85/AHx). Codecs CleonPDF can't
   re-encode (DCT, JPX, JBIG2, CCITT) are removed whole (fail-closed); inline images under an
@@ -54,6 +57,12 @@ values stay visible), hidden text (render modes 3 and 7, or wholly off the page)
 (content of off optional-content groups, then the groups), bookmarks, links/actions/JavaScript,
 and private data (`/PieceInfo`, and pages' thumbnails, `/Thumb`, which picture the page as it
 was). Both make the next save a full rewrite.
+
+Links/actions/JavaScript removes `/AA` from every object a full save keeps (an owner sweep from
+the catalog, past name maps such as `/Font`; ported from PdfCraft), `/A` from every form field
+(direct ones too) and every annotation but a Movie's (whose `/A` is a play setting), including
+annotations written in place and widgets or screens only the structure tree names. Objects nested
+in place deeper than 64 levels make it fail (`TooDeep`) rather than leave an action behind.
 
 `patterns` finds phone numbers, e-mail addresses, credit card numbers (Luhn-checked), US Social
 Security numbers and dates for Search & Redact.

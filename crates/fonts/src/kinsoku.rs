@@ -8,6 +8,10 @@
 //! together. When a line is full, the break moves back to the nearest place these rules allow
 //! (push-out, *oidashi*); the line is left short rather than spaced out, and punctuation is never
 //! hung past its end (*burasage*) or squeezed in (*oikomi*).
+//!
+//! Horizontal lines break at spaces, and also between two characters inside a run without
+//! spaces when either is Chinese, Japanese or a full-width form ([`wide`]), as these scripts set
+//! no spaces between words ([`split_wide`]); the same rules then say where.
 
 use unicode_bidi::{BidiClass, bidi_class};
 
@@ -44,6 +48,54 @@ pub fn may_break(before: char, after: char) -> bool {
     !(no_line_start(after) || no_line_end(before) || joins_previous(after) || (before == after && inseparable(after)))
 }
 
+/// A character set in a square cell in Chinese and Japanese, between which a line may break
+/// without a space: Han ideographs, kana, bopomofo, CJK symbols and punctuation, and the
+/// full-width forms. Hangul is left out: Korean sets spaces between words and breaks there.
+pub fn wide(c: char) -> bool {
+    matches!(c,
+        '\u{2E80}'..='\u{2FDF}'   // CJK radicals, Kangxi radicals
+        | '\u{3000}'..='\u{303F}' // CJK symbols and punctuation
+        | '\u{3040}'..='\u{30FF}' // hiragana, katakana
+        | '\u{3100}'..='\u{312F}' // bopomofo
+        | '\u{31A0}'..='\u{31FF}' // bopomofo extended, CJK strokes, katakana extensions
+        | '\u{3200}'..='\u{33FF}' // enclosed CJK, compatibility
+        | '\u{3400}'..='\u{4DBF}' // extension A
+        | '\u{4E00}'..='\u{9FFF}' // unified ideographs
+        | '\u{F900}'..='\u{FAFF}' // compatibility ideographs
+        | '\u{FE30}'..='\u{FE4F}' // CJK compatibility forms
+        | '\u{FF00}'..='\u{FFEF}' // half- and full-width forms
+        | '\u{20000}'..='\u{3FFFF}' // supplementary ideographic planes
+    )
+}
+
+/// The pieces of `word` (a run without spaces) that a horizontal line may break between: it
+/// breaks between two characters when either is [`wide`] and [`may_break`] allows it, so a full
+/// stop stays with the character before it and an opening bracket with the one after. A word
+/// with no wide characters is one piece, and so is an empty one. The pieces, joined, are `word`.
+pub fn split_wide(word: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0usize;
+    let mut before: Option<char> = None;
+    for (at, c) in word.char_indices() {
+        if let Some(b) = before
+            && (wide(b) || wide(c))
+            && may_break(b, c)
+        {
+            pieces.push(word.get(start..at).unwrap_or_default());
+            start = at;
+        }
+        before = Some(c);
+    }
+    pieces.push(word.get(start..).unwrap_or_default());
+    pieces
+}
+
+/// Whether two lines of one paragraph join without a space: the first ends and the second starts
+/// with a [`wide`] character, as a line of Chinese or Japanese broken without a space does.
+pub fn joins_without_space(first: &str, second: &str) -> bool {
+    first.chars().next_back().is_some_and(wide) && second.chars().next().is_some_and(wide)
+}
+
 /// Where to break a line of units `start..` that overflows when unit `at` is added: the last
 /// index in `start + 1 ..= at` before which `may_break_before` allows a break, or `at` itself when
 /// no such index exists (a line that the rules can't break anywhere is broken where it is full).
@@ -77,6 +129,22 @@ mod tests {
         assert!(may_break('…', 'あ'));
         // A combining voicing mark or a variation selector stays on its letter.
         assert!(!may_break('か', '\u{3099}') && !may_break('葛', '\u{FE00}') && !may_break('a', '\u{301}'));
+    }
+
+    #[test]
+    fn wide_runs_split_where_the_rules_allow() {
+        assert_eq!(split_wide("日本語の文章。"), ["日", "本", "語", "の", "文", "章。"]);
+        assert_eq!(split_wide("「日本」です"), ["「日", "本」", "で", "す"]);
+        assert_eq!(split_wide("ちょっと"), ["ちょっ", "と"], "small kana stay with the kana before");
+        assert_eq!(split_wide("PDF文書"), ["PDF", "文", "書"]);
+        assert_eq!(split_wide("Hello"), ["Hello"]);
+        assert_eq!(split_wide(""), [""]);
+        assert_eq!(split_wide("が\u{3099}"), ["が\u{3099}"], "a combining mark stays on its letter");
+        assert_eq!(split_wide("한국어"), ["한국어"], "Korean breaks at spaces");
+        for w in ["日本語の文章。", "「日本」です", "PDF文書", ""] {
+            assert_eq!(split_wide(w).concat(), w);
+        }
+        assert!(joins_without_space("日本", "語") && !joins_without_space("日本", "PDF") && !joins_without_space("", "語"));
     }
 
     #[test]

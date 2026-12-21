@@ -36,7 +36,10 @@ let bytes = write_full(&doc, &SaveOptions::default())?;         // garbage-colle
 Both writers **return the bytes**; the caller decides where they go, which is what lets the engine
 produce a working file in memory after every edit and keep saving atomic.
 
-Useful alongside: `doc.repair_log()` (what was reconstructed), `doc.revisions()` and
+Useful alongside: `doc.repair_log()` (what was reconstructed),
+`doc.rebuilt_with_unsettled_generations()` (a rebuild met two generations of one object number;
+one object is kept per number, the last, and it is read whatever generation a reference gives),
+`doc.revisions()` and
 `doc.revision_ends()` (the incremental history), `doc.is_edited(num)` and `doc.modified_objects()`,
 `doc.permissions()` and `doc.security()`, `doc.set_encryption()` / `doc.remove_encryption()`, and
 `doc.require_full_save()` for edits that cannot be expressed incrementally.

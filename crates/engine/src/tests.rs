@@ -4767,3 +4767,75 @@ fn a_document_without_a_table_of_contents_has_none() {
     let (s, id) = session_with(3);
     assert!(s.find_toc(id).is_none());
 }
+
+/// Whether the first page of `bytes`, rendered at scale 1, shows the black cover of
+/// [`rebuilt_cover_file`] (x 10-90, y 10-90 of a 200 pt page; pixel rows run top down), and the
+/// red square of its later `4 1 obj` (x 120-140, y 120-140).
+fn cover_and_square(bytes: Arc<Vec<u8>>) -> (bool, bool) {
+    let mut renderer = cleonpdf_render::PageRenderer::new(bytes, Default::default());
+    let r = renderer.render(cleonpdf_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let o = ((y * r.width + x) * 4) as usize;
+        r.rgba[o..o + 4].try_into().unwrap()
+    };
+    let cover = px(50, 150)[..3].iter().all(|&c| c < 40);
+    let square = {
+        let p = px(130, 70);
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+    (cover, square)
+}
+
+/// No usable cross-reference data, so the file is rebuilt from object headers. `4 0 obj` draws
+/// a black cover and a later `4 1 obj` a red square; the page's `/Contents` is `contents`.
+fn rebuilt_cover_file(contents: &str) -> Vec<u8> {
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {contents} >>\nendobj\n",
+    );
+    for (generation, content) in [(0, "0 0 0 rg 10 10 80 80 re f"), (1, "1 0 0 rg 120 120 20 20 re f")] {
+        pdf.push_str(&format!("4 {generation} obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", content.len()));
+    }
+    pdf.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n");
+    pdf.into_bytes()
+}
+
+/// PdfCraft #6759: a page of a rebuilt file shows `4 0 obj` (a black cover) while the rebuilt
+/// object graph keeps the later `4 1 obj` (a red square), so a signature written from the graph
+/// would cover something other than what the page showed. Sign refuses the unedited file, as does
+/// a document timestamp; once saved, the page shows the rewrite, which signs.
+#[test]
+fn a_rebuilt_file_holding_two_generations_of_a_number_is_saved_before_it_is_signed() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    for contents in ["4 0 R", "[4 0 R 4 1 R]"] {
+        let mut s = Session::new().with_clock(|| 1_800_000_000);
+        let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file(contents)), None).unwrap();
+        assert!(cover_and_square(s.get(id).unwrap().bytes.clone()).0, "{contents}: the page shows the cover");
+        let refused = s.sign(id, &digital_id, opts());
+        assert!(matches!(&refused, Err(EditError::Sign(m)) if m.contains("save it first")), "{contents}: {refused:?}");
+        assert!(s.sign_job(id).is_err(), "{contents}: a sign job is refused too");
+        let saved = s.save_bytes(id).unwrap();
+        s.check_save(id, &saved).unwrap();
+        s.mark_saved(id, saved, None).unwrap();
+        assert!(s.get(id).unwrap().repair_log().is_empty(), "{contents}: the saved file is whole");
+        let shown = cover_and_square(s.get(id).unwrap().bytes.clone());
+        let signed = s.sign(id, &digital_id, opts()).unwrap();
+        assert_eq!(cover_and_square(signed), shown, "{contents}: the signed file shows what the saved page shows");
+    }
+}
+
+/// A rebuilt file with one generation of each number signs as before.
+#[test]
+fn a_rebuilt_file_with_settled_generations_signs_as_it_is() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let bytes = String::from_utf8(rebuilt_cover_file("4 0 R")).unwrap().replace("4 1 obj", "5 0 obj").into_bytes();
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(bytes), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")));
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    assert_eq!(cover_and_square(signed), (true, false), "the signed file shows the cover");
+}

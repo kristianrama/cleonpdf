@@ -183,8 +183,9 @@ fn shift_row(row: &mut Row, by: f32) {
     row.empty_x += by;
 }
 
-/// The lines (byte ranges of `para`) it breaks into at spaces, each as long as `fits` allows; a
-/// word too long for a line is split between clusters. At least one line.
+/// The lines (byte ranges of `para`) it breaks into at spaces, and between Chinese or Japanese
+/// characters where the Japanese line-breaking rules allow, each as long as `fits` allows; a word
+/// too long for a line is split between clusters. At least one line.
 fn break_lines(para: &str, fits: &mut impl FnMut(&str) -> bool) -> Vec<Range<usize>> {
     let mut words = Vec::new();
     let mut start = None;
@@ -201,6 +202,22 @@ fn break_lines(para: &str, fits: &mut impl FnMut(&str) -> bool) -> Vec<Range<usi
     if let Some(s) = start {
         words.push(s..para.len());
     }
+    // Chinese and Japanese also break between characters, where the Japanese line-breaking rules
+    // allow, as the written paragraph does (`cleonpdf_fonts::kinsoku::split_wide`).
+    let words: Vec<Range<usize>> = words
+        .into_iter()
+        .flat_map(|word| {
+            let mut at = word.start;
+            cleonpdf_fonts::kinsoku::split_wide(para.get(word.clone()).unwrap_or_default())
+                .into_iter()
+                .map(|piece| {
+                    let range = at..at.saturating_add(piece.len());
+                    at = range.end;
+                    range
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut lines: Vec<Range<usize>> = Vec::new();
     let mut current: Option<Range<usize>> = None;
     for word in words {
@@ -482,6 +499,19 @@ mod tests {
                 assert_eq!(l.index_at(Pos2::new(x + if i == 4 { 0.5 } else { -0.5 }, 5.0)), i, "the caret at {i} is clicked back");
             }
         });
+    }
+
+    /// A horizontal Japanese line in the editor breaks where the written paragraph does: between
+    /// characters, never before a full stop or small kana or after an opening bracket.
+    #[test]
+    fn horizontal_japanese_lines_break_where_the_rules_allow() {
+        let lines = |para: &str, n: usize| -> Vec<String> {
+            break_lines(para, &mut |s: &str| s.chars().count() <= n).into_iter().map(|r| para.get(r).unwrap_or_default().to_owned()).collect()
+        };
+        assert_eq!(lines("日本語の文章です。", 4), ["日本語の", "文章で", "す。"]);
+        assert_eq!(lines("これは「本」です", 4), ["これは", "「本」で", "す"]);
+        assert_eq!(lines("ちょっとまって", 3), ["ちょっ", "とまっ", "て"]);
+        assert_eq!(lines("Hello world", 5), ["Hello", "world"], "a Latin line still breaks at the space");
     }
 
     #[test]

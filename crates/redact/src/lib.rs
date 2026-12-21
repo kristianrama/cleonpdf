@@ -60,6 +60,15 @@ pub enum RedactError {
         "annotation {annotation} on page {page} has no readable Rect of four finite numbers, so its overlap with the redaction marks can't be checked; repair or remove that annotation, then apply again (nothing was changed)"
     )]
     UnreadableAnnotation { page: usize, annotation: usize },
+    /// The form's fields nest deeper than the action walk goes, so an `/A` below could be left in
+    /// the file while the removal reported success (PdfCraft's owner sweep). The document may be
+    /// partially modified.
+    #[error("the form's fields are nested too deeply to remove their actions; discard the partially modified document")]
+    FieldDepth,
+    /// Objects written in place nest deeper than hidden information is followed, so its removal
+    /// could not be shown complete.
+    #[error("the document's objects nest too deeply to remove hidden information completely; the operation was refused")]
+    TooDeep,
     #[error(transparent)]
     Edit(#[from] cleonpdf_edit::EditError),
     #[error(transparent)]

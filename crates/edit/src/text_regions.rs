@@ -172,6 +172,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             });
         }
         let Some(block) = blocks.last_mut() else { continue };
+        // Whether the row before ends with a space as drawn: a line of Chinese or Japanese broken
+        // at a space keeps it there (`text::wrap_words`), so the space isn't lost.
+        let spaced = block.editor_text.ends_with(char::is_whitespace);
         let mut row_text = String::new();
         if !block.rows.is_empty() {
             block.editor_text.push('\n');
@@ -194,14 +197,17 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             block.invisible &= line.origin.state.render_mode == 3;
             block.lines.push(index);
         }
+        let row_text = row_text.trim_matches(paragraph_separator);
         if !block.text.is_empty() {
             if block.text.ends_with('-') {
                 block.text.pop();
-            } else {
+            } else if spaced || !cleonpdf_fonts::kinsoku::joins_without_space(&block.text, row_text) {
+                // A line of Chinese or Japanese broken between characters joins the next without
+                // a space.
                 block.text.push(' ');
             }
         }
-        block.text.push_str(row_text.trim_matches(paragraph_separator));
+        block.text.push_str(row_text);
         block.rect = union(block.rect, rect);
         block.rows.push(row);
     }

@@ -264,7 +264,9 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
     if doomed.is_empty() {
         return Ok(());
     }
-    let doomed: HashSet<ObjRef> = doomed.iter().copied().collect();
+    // cos reads an object by its number alone, so `7 1 R` names the same object as `7 0 R`: a
+    // doomed XObject is matched under every generation (PdfCraft #10123).
+    let doomed: HashSet<u32> = doomed.iter().map(|r| r.num).collect();
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else { return Ok(()) };
     // Every page-tree node with a /Resources of its own, and the pages that draw through it
     // (the nearest such node above a page, or the page itself). Cycles are cut as in
@@ -291,10 +293,11 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
         }
     }
     let index: HashMap<ObjRef, usize> = cleonpdf_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
+    let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
     for (node, users) in holders {
         let Some(res) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
         let mut xo = res_dict(doc, &res, b"XObject");
-        let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
+        let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r.num))).map(|(n, _)| n.to_vec()).collect();
         if names.is_empty() {
             continue;
         }
@@ -326,6 +329,59 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef]) -> Result<(),
             let mut res = res;
             res.set(b"XObject".to_vec(), Object::Dict(xo));
             doc.update_dict(node, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+        }
+    }
+    unlink_from_forms(doc, &holder_nodes, &doomed)
+}
+
+/// Unlink `doomed` XObjects (by object number) from the resources of the forms reachable from the
+/// page-tree `holders`, each unless the form's own content (or a form drawing through its
+/// resources) still draws the name: a form drawn outside the marks, or one sharing a resource
+/// dictionary with the page, would otherwise keep a removed image in a full save. Fails closed
+/// when that can't be told. Each form is visited once, and the walk is bounded.
+fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<u32>) -> Result<(), RedactError> {
+    let mut pending: Vec<Dict> = holders
+        .iter()
+        .filter_map(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(resources) = pending.pop() {
+        for (_, value) in res_dict(doc, &resources, b"XObject").iter() {
+            let Some(reference) = value.as_ref() else { continue };
+            if !seen.insert(reference.num) {
+                continue;
+            }
+            if seen.len() > 1_000_000 {
+                return Err(RedactError::Residue(1));
+            }
+            let object = doc.get(reference);
+            let Object::Stream(form) = &*object else { continue };
+            if form.dict.name(b"Subtype") != Some(b"Form") {
+                continue;
+            }
+            let Some(mut res) = form.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
+            let mut xo = res_dict(doc, &res, b"XObject");
+            let names: Vec<Vec<u8>> =
+                xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r.num))).map(|(n, _)| n.to_vec()).collect();
+            if names.is_empty() {
+                pending.push(res);
+                continue;
+            }
+            // A form whose content can't be read may still draw the name: fail closed.
+            let Ok(data) = form.decoded() else { return Err(RedactError::Residue(1)) };
+            let mut pruned = false;
+            for n in names {
+                match content_draws(doc, std::slice::from_ref(&data), &xo, &n, 0, &mut HashSet::new()) {
+                    Some(true) => {}
+                    Some(false) => pruned |= xo.remove(&n).is_some(),
+                    None => return Err(RedactError::Residue(1)),
+                }
+            }
+            if pruned {
+                res.set(b"XObject".to_vec(), Object::Dict(xo));
+                doc.update_dict(reference, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
+            }
+            pending.push(res);
         }
     }
     Ok(())
@@ -387,6 +443,9 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
     let mut path_box: Option<[f64; 4]> = None;
     let mut clip = false;
     let mut forced_change = false;
+    // Text clipping accumulates over every show in a BT/ET object, even across stream pieces.
+    // Removing its last clipping glyph must not expose the artwork it masked (PdfCraft #3123).
+    let (mut clip_removed, mut clip_kept) = (false, false);
 
     // The streams are one content stream in pieces, which may be split between any two tokens
     // (ISO 32000-2 §7.8.2): an operator's operands can end one piece and the operator start the
@@ -514,8 +573,26 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                     }
                 }
                 b"BT" => {
+                    (clip_removed, clip_kept) = (false, false);
                     tm = Matrix::IDENTITY;
                     tlm = Matrix::IDENTITY;
+                }
+                b"ET" => {
+                    if scope.mode == Mode::Apply && clip_removed && !clip_kept {
+                        // An ET with no glyphs leaves the clip unchanged in other readers: intersect
+                        // it with an empty path instead. This stays outside a new q/Q so it lasts for
+                        // exactly the original graphics-state scope.
+                        ops.push(op);
+                        // A move-only subpath has no segments to scan-convert; a closed zero-area
+                        // rectangle can keep the pixel at the transformed origin.
+                        ops.push(Op::new("m", vec![num(0.0); 2]));
+                        ops.push(Op::new("W", vec![]));
+                        ops.push(Op::new("n", vec![]));
+                        changed = true;
+                        (clip_removed, clip_kept) = (false, false);
+                        continue;
+                    }
+                    (clip_removed, clip_kept) = (false, false);
                 }
                 b"Tf" => {
                     gs.size = op.num(1).unwrap_or(gs.size);
@@ -591,6 +668,10 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                         out.dropped_codes = true;
                     }
                     let (new_items, removed) = show(scope, &gs, &mut tm, &items);
+                    if (4..=7).contains(&gs.render_mode) {
+                        clip_removed |= removed > 0;
+                        clip_kept |= shows_an_outline(&gs.font, &new_items);
+                    }
                     if removed == 0 {
                         ops.push(op);
                         continue;
@@ -656,6 +737,20 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         out.streams.push(changed.then(|| serialize_ops(&ops)));
     }
     out
+}
+
+/// Whether the strings of a show's `items` hold a glyph that can have an outline: one whose text
+/// isn't known, or is something other than white space. A space adds nothing to a text clip, so a
+/// clipping show that keeps only spaces keeps no clip, and the text object still needs its empty
+/// one (PdfCraft #10307).
+fn shows_an_outline(font: &Metrics, items: &[Object]) -> bool {
+    items.iter().any(|item| match item {
+        Object::String(s) => font
+            .codes(&s.bytes)
+            .into_iter()
+            .any(|(code, _)| font.text_of(code).is_none_or(|text| text.is_empty() || !text.chars().all(char::is_whitespace))),
+        _ => false,
+    })
 }
 
 /// Lay out a shown string (or `TJ` array) glyph by glyph, advancing `tm`. Returns the `TJ`
