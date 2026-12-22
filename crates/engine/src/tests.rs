@@ -2737,6 +2737,7 @@ fn recognize_text_makes_a_scanned_page_searchable() {
 
     let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
     assert_eq!(found.len(), 1);
+    assert_eq!(found[0].deskewed, None, "a level scan is read as it is");
     let text = page_texts(&s, id)[0].to_lowercase();
     for w in ["quick", "brown", "fox", "lazy"] {
         assert!(text.contains(w), "{text}");
@@ -2795,6 +2796,86 @@ fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
     let again = s.recognize_text(id, &[], hybrid).unwrap();
     assert!(again[0].words.is_empty(), "{:?}", again[0]);
     assert_eq!((count(&s, "invoice"), count(&s, "brown")), (1, 1));
+}
+
+/// A scan of four lines of text, turned by `degrees` (positive: the lines run down to the right,
+/// as the page is shown), at 150 dpi.
+fn tilted_scan(s: &mut Session, degrees: f64) -> DocId {
+    let text = "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nSphinx of black quartz, judge my vow.\nHow vexingly quick daft zebras jump!";
+    let t = s.create_from_text("t", text).unwrap();
+    let id = s.open("text.pdf", None, t, None).unwrap();
+    let shot = cleonpdf_render::PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(cleonpdf_render::RenderRequest {
+        page: 0,
+        scale: 150.0 / 72.0,
+        ..Default::default()
+    });
+    let (w, h) = (shot.width, shot.height);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+    let mut turned = vec![255u8; shot.rgba.len()];
+    for y in 0..h {
+        for x in 0..w {
+            // Nearest neighbour: the level page's pixel under this one.
+            let (dx, dy) = (x as f64 - cx, y as f64 - cy);
+            let (sx, sy) = ((cos * dx + sin * dy + cx).round(), (-sin * dx + cos * dy + cy).round());
+            if sx >= 0.0 && sy >= 0.0 && sx < w as f64 && sy < h as f64 {
+                let (i, o) = (((sy as u32 * w + sx as u32) * 4) as usize, ((y * w + x) * 4) as usize);
+                turned[o..o + 4].copy_from_slice(&shot.rgba[i..i + 4]);
+            }
+        }
+    }
+    let png = export::encode_png(w, h, &turned).unwrap();
+    let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
+    s.open("scan.pdf", None, scan, None).unwrap()
+}
+
+/// A page scanned 9° off level is read from a straightened copy (read as it is, most words come
+/// out wrong: "Lie auick brown bx juimps"), and its invisible words lie along the slant, so
+/// selecting them follows the scanned lines.
+#[test]
+fn recognize_text_straightens_a_tilted_scan() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = tilted_scan(&mut s, 9.0);
+    let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
+    let degrees = found[0].deskewed.expect("the slant is found");
+    assert!((degrees - 9.0).abs() < 0.3, "{degrees}");
+    let text = found[0].text().to_lowercase();
+    for w in ["quick", "brown", "fox", "jumps", "lazy", "liquor", "jugs", "sphinx", "quartz", "vexingly", "zebras"] {
+        assert!(text.contains(w), "{w}: {text}");
+    }
+    // Each word runs down to the right at the page's slant (user space is y up), and the words
+    // of the first line sit where the scan put them: "lazy" right of and below "quick".
+    let word = |name: &str| found[0].words.iter().find(|w| w.text.to_lowercase().contains(name)).unwrap();
+    for w in ["quick", "liquor", "quartz"] {
+        let a = word(w).across;
+        let slope = (-a[1] / a[0]).atan().to_degrees();
+        assert!((slope - 9.0).abs() < 1.5, "{w}: {slope}° {:?}", word(w));
+    }
+    let (q, l) = (word("quick"), word("lazy"));
+    let drop = q.origin[1] - l.origin[1];
+    let run = l.origin[0] - q.origin[0];
+    assert!(run > 100.0 && ((drop / run).atan().to_degrees() - 9.0).abs() < 1.5, "{q:?} {l:?}");
+    // Searching finds the words in the page's text.
+    let page = page_texts(&s, id)[0].to_lowercase();
+    assert!(page.contains("quartz") && page.contains("liquor"), "{page}");
+}
+
+/// Straightening can be switched off: the page is read as it is and its words stay upright.
+#[test]
+fn recognize_text_reads_a_tilted_scan_as_it_is_when_asked() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = tilted_scan(&mut s, 9.0);
+    let found = s.recognize_text(id, &[], ocr::OcrSettings { deskew: false, ..Default::default() }).unwrap();
+    assert_eq!(found[0].deskewed, None);
+    assert!(found[0].words.iter().all(|w| w.across[1].abs() < 1e-6), "upright boxes: {:?}", found[0].words.first());
 }
 
 /// A form whose scripts are custom JavaScript: total = price × qty (calculate, through a

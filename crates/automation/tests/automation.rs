@@ -4376,6 +4376,70 @@ fn ocr_tools_make_a_scan_searchable() {
     assert!(matches!(a.call("ocr_recognize", &json!({ "doc": scan, "language": "xx" })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// A page of four lines of 16 pt Helvetica set at a slant: each line runs down to the right by
+/// `degrees`.
+fn slanted_text_pdf(degrees: f64) -> Vec<u8> {
+    let (sin, cos) = (-degrees).to_radians().sin_cos();
+    let lines = ["The quick brown fox jumps over the lazy dog.", "Pack my box with five dozen liquor jugs.", "Sphinx of black quartz, judge my vow."];
+    let mut content = String::from("BT /F1 16 Tf ");
+    for (i, line) in lines.iter().enumerate() {
+        // Each line starts 30 pt further down, perpendicular to the slant.
+        let (x, y) = (72.0 - sin * 30.0 * i as f64, 640.0 - cos * 30.0 * i as f64);
+        content.push_str(&format!("{cos:.5} {sin:.5} {:.5} {cos:.5} {x:.2} {y:.2} Tm ({line}) Tj ", -sin));
+    }
+    content.push_str("ET");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// A page scanned at a slant is straightened before it is read and reports the slant; with
+/// `deskew: false` it is read as it is.
+#[test]
+fn ocr_recognize_straightens_a_slanted_scan() {
+    let dir = workdir("ocr-deskew");
+    let mut a = auto(&dir);
+    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    std::fs::write(dir.join("slanted.pdf"), slanted_text_pdf(11.0)).unwrap();
+    let text = ok(&mut a, "doc_open", json!({ "path": "slanted.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_images", json!({ "doc": text, "folder": "scan", "dpi": 150, "pages": [1] }));
+    let png = std::fs::read_dir(dir.join("scan")).unwrap().next().unwrap().unwrap().path();
+    let scan = ok(&mut a, "doc_create", json!({ "from": "images", "paths": [png.to_string_lossy()] }))["doc"].as_u64().unwrap();
+
+    let as_is = ok(&mut a, "ocr_recognize", json!({ "doc": scan, "deskew": false }));
+    assert!(as_is["pages"][0].get("deskewed_degrees").is_none(), "{as_is}");
+    ok(&mut a, "edit_undo", json!({ "doc": scan }));
+
+    let r = ok(&mut a, "ocr_recognize", json!({ "doc": scan }));
+    let page = &r["pages"][0];
+    let degrees = page["deskewed_degrees"].as_f64().unwrap_or_else(|| panic!("{r}"));
+    assert!((degrees - 11.0).abs() < 0.3, "{r}");
+    let read = page["text"].as_str().unwrap().to_lowercase();
+    for w in ["quick", "brown", "jumps", "lazy", "liquor", "jugs", "sphinx", "quartz"] {
+        assert!(read.contains(w), "{w}: {r}");
+    }
+}
+
 /// #1028: `skip_text_pages: false` reads a picture on a page that has its own text, and the
 /// page's own words are left out (counted) instead of being added a second time.
 #[test]
