@@ -3091,7 +3091,7 @@ fn rewriting_an_accented_ocr_word_shows_the_new_text() {
     let dark = |s: &Session| {
         let mut r = cleonpdf_render::PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default());
         let shot = r.render(cleonpdf_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-        shot.rgba.chunks_exact(4).filter(|p| p[0] < 128).count()
+        shot.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] < 128).count()
     };
     let before = dark(&s);
     s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "dd".into(), style: Default::default() }).unwrap();
