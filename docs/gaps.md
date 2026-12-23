@@ -261,9 +261,9 @@ update the numbers.
 
 ### 7. OCR reads only unaccented Latin
 
-- **Missing:** every other script and accented Latin; editable-text output; straightening and
-  turning the page image itself (a slanted page is straightened, 2026-12-22, and a sideways or
-  upside-down one turned upright, 2026-12-23, for reading only), despeckle, background and camera
+- **Missing:** every other script and accented Latin; editable-text output; straightening
+  the page image itself (a slanted page is straightened for reading only, 2026-12-22; a sideways
+  or upside-down one is read and rotated upright, 2026-12-23), despeckle, background and camera
   clean-up; MRC compression; pluggable engines; OCR in the browser; scanner input.
 - **Evidence:** `ocr.ocr-languages` partial ("the models read only the Latin alphabet without
   accents"); 19 of 26 OCR features planned; [#744](https://github.com/storytold/pdfcraft/issues/744)

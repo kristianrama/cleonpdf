@@ -626,6 +626,8 @@
 	Downsample to	Zmanjšaj vzorčenje na
 	Also recognize pages that already have text	Prepoznaj tudi strani, ki že vsebujejo besedilo
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Prepoznane bodo tudi slike na teh straneh; besede, ki so že v besedilu strani, ne bodo dodane znova
+	Rotate sideways and upside-down pages upright	Zasukaj ležeče in na glavo obrnjene strani pokonci
+	Only the page's rotation changes; the page image is not changed	Spremeni se samo zasuk strani; slika strani se ne spremeni
 	Drag a rectangle around the area to copy	Povlecite pravokotnik okoli območja, ki ga želite kopirati
 	Drag a rectangle on a page to crop it; double-click a page for Set Page Boxes	Povlecite pravokotnik na strani, da jo obrežete; dvokliknite stran za nastavitev okvirjev strani
 	Drag a rectangle to create a link; double-click a link to edit it	Povlecite pravokotnik, da ustvarite povezavo; dvokliknite povezavo, da jo uredite

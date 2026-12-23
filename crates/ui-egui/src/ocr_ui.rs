@@ -30,11 +30,13 @@ pub struct OcrDraft {
     pub dpi: u32,
     /// Also recognize pages that already have text (pictures on them; their text isn't added again).
     pub text_pages: bool,
+    /// Rotate pages scanned sideways or upside down so they show upright.
+    pub rotate_pages: bool,
 }
 
 impl Default for OcrDraft {
     fn default() -> Self {
-        OcrDraft { pages: OcrPages::All, from: 1, to: 1, language: "en".into(), dpi: 300, text_pages: false }
+        OcrDraft { pages: OcrPages::All, from: 1, to: 1, language: "en".into(), dpi: 300, text_pages: false, rotate_pages: true }
     }
 }
 
@@ -42,8 +44,14 @@ impl OcrDraft {
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
         // A page scanned at a slant is straightened, and one scanned sideways or upside down turned
-        // upright, for reading (the defaults; no choice in the dialog yet).
-        OcrSettings { dpi: self.dpi as f32, language: self.language.clone(), skip_text_pages: !self.text_pages, ..OcrSettings::default() }
+        // upright, for reading (the defaults); the dialog chooses whether the page is rotated too.
+        OcrSettings {
+            dpi: self.dpi as f32,
+            language: self.language.clone(),
+            skip_text_pages: !self.text_pages,
+            rotate_pages: self.rotate_pages,
+            ..OcrSettings::default()
+        }
     }
 }
 
@@ -124,6 +132,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut CleonPdfApp, t: &Tokens) -> (boo
         ui.add_space(4.0);
         ui.add(crate::widgets::checkbox(&mut d.text_pages, tl!("Also recognize pages that already have text")))
             .on_hover_text(tl!("Pictures on those pages are recognized too; words already in the page's text are not added again"));
+        ui.add(crate::widgets::checkbox(&mut d.rotate_pages, tl!("Rotate sideways and upside-down pages upright")))
+            .on_hover_text(tl!("Only the page's rotation changes; the page image is not changed"));
     });
     if !available {
         ui.label(

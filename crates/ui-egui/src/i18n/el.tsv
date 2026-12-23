@@ -814,6 +814,8 @@
 	Downsample to	Μείωση ανάλυσης σε
 	Also recognize pages that already have text	Αναγνώριση και σελίδων που έχουν ήδη κείμενο
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Αναγνωρίζονται και οι εικόνες αυτών των σελίδων· οι λέξεις που υπάρχουν ήδη στο κείμενο της σελίδας δεν προστίθενται ξανά
+	Rotate sideways and upside-down pages upright	Περιστροφή πλάγιων και ανεστραμμένων σελίδων σε όρθια θέση
+	Only the page's rotation changes; the page image is not changed	Αλλάζει μόνο η περιστροφή της σελίδας· η εικόνα της σελίδας δεν αλλάζει
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	Η αναγνώριση κειμένου δεν είναι εγκατεστημένη: λείπουν τα αρχεία μοντέλων. Εγκαταστήστε ξανά το CleonPDF ή ορίστε το CLEONPDF_MODELS στον φάκελο που τα περιέχει.
 	Planned · {m}	Προγραμματισμένο · {m}
 	Planned for milestone {m} — open to see what it will include	Προγραμματισμένο για το ορόσημο {m} — ανοίξτε για να δείτε τι θα περιλαμβάνει

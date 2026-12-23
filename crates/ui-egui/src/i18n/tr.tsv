@@ -1204,6 +1204,8 @@
 	Downsample to	Şu değere alt örnekle:
 	Also recognize pages that already have text	Zaten metin içeren sayfaları da tanı
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Bu sayfalardaki resimler de tanınır; sayfanın metninde zaten bulunan sözcükler yeniden eklenmez
+	Rotate sideways and upside-down pages upright	Yan veya baş aşağı duran sayfaları dik konuma döndür
+	Only the page's rotation changes; the page image is not changed	Yalnızca sayfanın döndürmesi değişir; sayfa görüntüsü değiştirilmez
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	Metin tanıma yüklü değil: model dosyaları eksik. CleonPDF'ı yeniden yükleyin veya CLEONPDF_MODELS ortam değişkenini bunları içeren klasöre ayarlayın.
 	Settings	Ayarlar
 	Optional	İsteğe bağlı

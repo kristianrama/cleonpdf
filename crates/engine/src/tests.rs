@@ -2916,6 +2916,113 @@ fn recognize_text_turns_a_sideways_scan_upright() {
     }
 }
 
+/// A page read turned is also rotated to show upright, from whatever rotation it had, in the same
+/// undo step as its words; `rotate_pages: false` leaves it as it was.
+#[test]
+fn recognize_text_shows_a_sideways_scan_upright() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let rotation = |s: &Session, id| s.get(id).unwrap().info.pages[0].rotation;
+    // How the scan is turned, the page's own /Rotate, and the /Rotate that shows it upright.
+    for (quarters, before, after) in [(1u8, 0, 270), (2, 0, 180), (3, 0, 90), (1, 90, 270), (3, 180, 90)] {
+        let case = format!("{quarters} quarter turns, /Rotate {before}");
+        let id = turned_scan(&mut s, LETTER, quarters, 0.0);
+        if before != 0 {
+            s.apply(id, Edit::RotatePages { pages: vec![0], degrees: before }).unwrap();
+        }
+        let before = before as u16;
+        let as_it_is = ocr::OcrSettings { rotate_pages: false, ..Default::default() };
+        let found = s.recognize_text(id, &[], as_it_is).unwrap();
+        assert!(found[0].turned.is_some() && found[0].rotate.is_none(), "{case}");
+        assert_eq!(rotation(&s, id), before, "{case}: not asked to rotate");
+        s.undo(id).unwrap();
+
+        let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
+        assert_eq!(found[0].rotate, Some(ocr::PageTurn { from: before, to: after }), "{case}");
+        assert_eq!(rotation(&s, id), after, "{case}");
+        // The page as shown now is upright, and its text is still there.
+        let shot = cleonpdf_render::PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(cleonpdf_render::RenderRequest {
+            page: 0,
+            scale: 150.0 / 72.0,
+            ..Default::default()
+        });
+        assert!(shot.height > shot.width, "{case}: a portrait letter");
+        assert_eq!(ocr::Turn::detect(&shot.rgba, shot.width, shot.height), None, "{case}");
+        assert!(page_texts(&s, id)[0].to_lowercase().contains("cabinets"), "{case}");
+        // One step back takes both away.
+        s.undo(id).unwrap();
+        assert_eq!((rotation(&s, id), page_texts(&s, id)[0].as_str()), (before, ""), "{case}");
+    }
+    // An upright scan is not rotated.
+    let id = turned_scan(&mut s, LETTER, 0, 0.0);
+    let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
+    assert_eq!((found[0].rotate, rotation(&s, id)), (None, 0));
+}
+
+/// Text the page has of its own may run another way than the picture on it: such a page is read,
+/// but not rotated.
+#[test]
+fn recognize_text_does_not_rotate_a_page_that_has_text() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = turned_scan(&mut s, LETTER, 2, 0.0);
+    let (w, h) = (s.get(id).unwrap().info.pages[0].width as f64, s.get(id).unwrap().info.pages[0].height as f64);
+    let note = AddedText { rect: [w * 0.1, h * 0.1, w * 0.5, h * 0.15], text: "Received".into(), size: 12.0, ..Default::default() };
+    s.apply(id, Edit::AddText { page: 0, text: note }).unwrap();
+    let found = s.recognize_text(id, &[], ocr::OcrSettings { skip_text_pages: false, ..Default::default() }).unwrap();
+    assert_eq!((found[0].turned, found[0].rotate), (Some(180), None));
+    assert!(!found[0].words.is_empty());
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 0);
+}
+
+fn found_turned(from: u16, to: u16) -> ocr::OcrPage {
+    let word = ocr::PlacedWord { text: "word".into(), origin: [100.0, 100.0], across: [0.0, 30.0], up: [-10.0, 0.0] };
+    ocr::OcrPage {
+        page: 0,
+        words: vec![word],
+        already_on_page: 0,
+        skipped: None,
+        deskewed: None,
+        turned: Some(270),
+        rotate: Some(ocr::PageTurn { from, to }),
+    }
+}
+
+/// Reading runs in the background: a page the user rotated meanwhile keeps the rotation they gave
+/// it, and still gets its words.
+#[test]
+fn a_page_rotated_while_it_was_read_is_not_rotated_again() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert_eq!(s.apply_ocr(id, &[found_turned(0, 90)]).unwrap(), 1);
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+    assert!(page_texts(&s, id)[0].contains("word"));
+    // Unchanged since it was read: rotated.
+    assert_eq!(s.apply_ocr(id, &[found_turned(90, 180)]).unwrap(), 1);
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 180);
+}
+
+/// "Any except extracting pages" allows changes to the content but not to the pages: recognition
+/// leaves the rotation out there, instead of being refused altogether.
+#[test]
+fn recognition_asks_for_no_rotation_where_page_changes_are_not_allowed() {
+    let (mut s, id) = session_with(1);
+    assert!(s.ocr_job(id, &[], ocr::OcrSettings::default()).unwrap().settings.rotate_pages);
+    s.apply(id, Edit::Protect(Protection { changes: Changes::AnyExceptExtract, ..protection(None, Some("boss")) })).unwrap();
+    let locked = s.save_bytes(id).unwrap();
+    let mut other = Session::new();
+    let id = other.open("r.pdf", None, locked, None).unwrap();
+    let doc = other.get(id).unwrap();
+    assert!(doc.allows_modification() && !doc.allows_assembly());
+    assert!(!other.ocr_job(id, &[], ocr::OcrSettings::default()).unwrap().settings.rotate_pages);
+}
+
 /// Turning upright can be switched off: a sideways page is then read as it is, and gives
 /// nothing like its words.
 #[test]

@@ -1191,6 +1191,8 @@
 	Downsample to	Ажыратымдылықты төмендету
 	Also recognize pages that already have text	Мәтіні бар беттерді де тану
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Бұл беттердегі суреттер де танылады; беттің мәтінінде бұрыннан бар сөздер қайта қосылмайды
+	Rotate sideways and upside-down pages upright	Қырынан немесе төңкеріліп тұрған беттерді тік күйге бұру
+	Only the page's rotation changes; the page image is not changed	Тек беттің бұрылуы өзгереді; бет кескіні өзгермейді
 	Settings	Параметрлер
 	Optional	Міндетті емес
 	Planned · {m}	Жоспарланған · {m}

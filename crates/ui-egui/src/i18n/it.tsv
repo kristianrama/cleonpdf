@@ -1245,6 +1245,8 @@
 	Downsample to	Sottocampiona a
 	Also recognize pages that already have text	Riconosci anche le pagine che contengono già testo
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Vengono riconosciute anche le immagini di queste pagine; le parole già presenti nel testo della pagina non vengono aggiunte di nuovo
+	Rotate sideways and upside-down pages upright	Raddrizza le pagine di lato o capovolte
+	Only the page's rotation changes; the page image is not changed	Cambia solo la rotazione della pagina; l'immagine della pagina non viene modificata
 	Settings	Impostazioni
 	Optional	Facoltativo
 	Planned · {m}	Pianificato · {m}

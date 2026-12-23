@@ -1247,6 +1247,8 @@
 	Downsample to	ダウンサンプル:
 	Also recognize pages that already have text	テキストを含むページも認識
 	Pictures on those pages are recognized too; words already in the page's text are not added again	それらのページ上の画像も認識します。ページのテキストに既にある単語は再度追加されません
+	Rotate sideways and upside-down pages upright	横向きや上下逆のページを正しい向きに回転
+	Only the page's rotation changes; the page image is not changed	変わるのはページの回転だけで、ページの画像は変更されません
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	テキスト認識がインストールされていません。モデルファイルがありません。CleonPDF を再インストールするか、CLEONPDF_MODELS にモデルファイルのあるフォルダーを設定してください。
 	Settings	設定
 	Optional	任意

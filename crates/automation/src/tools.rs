@@ -118,7 +118,7 @@ pub fn tools() -> Vec<ToolDef> {
     let save_out = json!({ "type": "string", "description": "File to write. Omit to open the result as a new unsaved document instead." });
     let open = json!({ "type": "boolean", "description": "Also open the result as a new document (default: only when out is omitted)." });
     vec![
-        t("doc_batch", "Process files and folders", "Run convert, ocr and/or optimize over files and folders, one file at a time. recursive defaults to false. Preserve paths relative to each selected folder inside out_dir; duplicate inputs run once. Skip unsupported files, links and the output subtree. Existing outputs receive numbered names and are never replaced. Continue after per-file errors unless stop_on_error is true. Return completed/failed/skipped counts and per-file results. Discovery is bounded to 10000 entries and 64 folder levels. Convert must be first; each step can appear once. OCR uses installed models. Optimize uses Reduce File Size settings, optionally overriding target ppi (threshold 1.5 times ppi) and JPEG quality; a larger candidate keeps the original bytes. Sources and open documents are unchanged.")
+        t("doc_batch", "Process files and folders", "Run convert, ocr and/or optimize over files and folders, one file at a time. recursive defaults to false. Preserve paths relative to each selected folder inside out_dir; duplicate inputs run once. Skip unsupported files, links and the output subtree. Existing outputs receive numbered names and are never replaced. Continue after per-file errors unless stop_on_error is true. Return completed/failed/skipped counts and per-file results. Discovery is bounded to 10000 entries and 64 folder levels. Convert must be first; each step can appear once. OCR uses installed models; deskew, auto_rotate and rotate_pages work as in ocr_recognize. Optimize uses Reduce File Size settings, optionally overriding target ppi (threshold 1.5 times ppi) and JPEG quality; a larger candidate keeps the original bytes. Sources and open documents are unchanged.")
             .with(schema(json!({
                 "paths": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":1000},
                 "out_dir": {"type":"string"},
@@ -127,7 +127,8 @@ pub fn tools() -> Vec<ToolDef> {
                 "ppi": {"type":"number","minimum":9,"maximum":1600},
                 "quality": {"type":"integer","minimum":1,"maximum":100},
                 "dpi": {"type":"number","minimum":72,"maximum":600},
-                "language": {"type":"string"}, "skip_text_pages": {"type":"boolean"}
+                "language": {"type":"string"}, "skip_text_pages": {"type":"boolean"},
+                "deskew": {"type":"boolean"}, "auto_rotate": {"type":"boolean"}, "rotate_pages": {"type":"boolean"}
             }), &["paths","out_dir","steps"])),
         t("doc_open", "Open a PDF", "Open a PDF file and return its document id, page count and whether it can be edited.")
             .cmd("file.open")
@@ -1099,7 +1100,7 @@ pub fn tools() -> Vec<ToolDef> {
             )),
         t("js_enabled", "JavaScript on or off", "Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript: set it with `enabled`, or read it. With JavaScript off, field scripts other than Acrobat's AF calls don't run.")
             .with(schema(json!({ "enabled": { "type": "boolean" } }), &[])),
-        t("ocr_recognize", "Recognize text (OCR)", "Scan & OCR ▸ Recognize text: render pages, read the words in them and add them as invisible text over the page image, so scanned pages become searchable and selectable (a searchable image; the image is not changed). Pages that already have text are skipped unless skip_text_pages is false; then pictures on those pages are read too, and recognised words that the page's own text already has (an earlier OCR layer included) are left out and counted as already_on_page. A page scanned at a slant (0.5–15°) is read from a straightened copy and its words are laid along the slant (deskew, default true; the page image is not changed); such a page reports deskewed_degrees (positive: its lines ran down to the right). A page scanned sideways or upside down is read from an upright copy and its words are laid along the turned lines (auto_rotate, default true; the page image is not changed); such a page reports turned_degrees, how far its text was turned clockwise (90, 180 or 270). Returns each page's recognised text, word count or why it was skipped. Needs the OCR models (ocr_status). Undoable as one step.")
+        t("ocr_recognize", "Recognize text (OCR)", "Scan & OCR ▸ Recognize text: render pages, read the words in them and add them as invisible text over the page image, so scanned pages become searchable and selectable (a searchable image; the image is not changed). Pages that already have text are skipped unless skip_text_pages is false; then pictures on those pages are read too, and recognised words that the page's own text already has (an earlier OCR layer included) are left out and counted as already_on_page. A page scanned at a slant (0.5–15°) is read from a straightened copy and its words are laid along the slant (deskew, default true; the page image is not changed); such a page reports deskewed_degrees (positive: its lines ran down to the right). A page scanned sideways or upside down is read from an upright copy and its words are laid along the turned lines (auto_rotate, default true; the page image is not changed); such a page reports turned_degrees, how far its text was turned clockwise (90, 180 or 270), and is then rotated so it also shows upright (rotate_pages, default true), unless it has text of its own or no words were read; a rotated page reports page_rotation, its new rotation. Returns each page's recognised text, word count or why it was skipped. Needs the OCR models (ocr_status). Undoable as one step.")
             .cmd("ocr.recognize")
             .with(schema(
                 json!({
@@ -1110,10 +1111,11 @@ pub fn tools() -> Vec<ToolDef> {
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true). false also reads pictures on such pages, without adding their text again." },
                     "deskew": { "type": "boolean", "description": "Straighten a page scanned at a slant before reading it (default true). The page image is not changed." },
                     "auto_rotate": { "type": "boolean", "description": "Turn a page scanned sideways or upside down upright before reading it (default true). The page image is not changed." },
+                    "rotate_pages": { "type": "boolean", "description": "Rotate a page that was read turned so it also shows upright (default true; needs auto_rotate). Only the page's rotation changes, not its image." },
                 }),
                 &["doc"],
             )),
-        t("ocr_recognize_files", "Recognize text in multiple files", "Scan & OCR ▸ Recognize text ▸ In multiple files: read every page of each PDF in paths and write the searchable result into folder under the same name (pages that already have text are left alone unless skip_text_pages is false, slanted pages are straightened and sideways or upside-down pages turned upright for reading unless deskew or auto_rotate is false, as in ocr_recognize). Returns, per file, the output path, word count, skipped pages, straightened pages and turned pages, or the error.")
+        t("ocr_recognize_files", "Recognize text in multiple files", "Scan & OCR ▸ Recognize text ▸ In multiple files: read every page of each PDF in paths and write the searchable result into folder under the same name (pages that already have text are left alone unless skip_text_pages is false, slanted pages are straightened and sideways or upside-down pages turned upright for reading unless deskew or auto_rotate is false, and the turned ones rotated to show upright unless rotate_pages is false, as in ocr_recognize). Returns, per file, the output path, word count, skipped pages, straightened pages, turned pages and rotated pages, or the error.")
             .cmd("ocr.recognize_batch")
             .with(schema(
                 json!({
@@ -1124,6 +1126,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true); see ocr_recognize." },
                     "deskew": { "type": "boolean", "description": "Straighten slanted pages before reading them (default true); see ocr_recognize." },
                     "auto_rotate": { "type": "boolean", "description": "Turn sideways or upside-down pages upright before reading them (default true); see ocr_recognize." },
+                    "rotate_pages": { "type": "boolean", "description": "Rotate the turned pages so they also show upright (default true); see ocr_recognize." },
                 }),
                 &["paths", "folder"],
             )),

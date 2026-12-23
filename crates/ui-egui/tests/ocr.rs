@@ -29,6 +29,11 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(2);
     h.get_by_label("Document language");
     h.get_by_label("Output");
+    // Turned pages are rotated upright unless the box is cleared.
+    assert!(h.state().ocr_draft.settings().rotate_pages);
+    h.get_by_label("Rotate sideways and upside-down pages upright").click();
+    h.run_steps(2);
+    assert!(!h.state().ocr_draft.settings().rotate_pages);
     if !cleonpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;

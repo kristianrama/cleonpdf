@@ -1232,6 +1232,8 @@
 	Downsample to	Herunterrechnen auf
 	Also recognize pages that already have text	Auch Seiten erkennen, die bereits Text enthalten
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Bilder auf diesen Seiten werden ebenfalls erkannt; Wörter, die schon im Text der Seite stehen, werden nicht erneut hinzugefügt
+	Rotate sideways and upside-down pages upright	Seitlich liegende und auf dem Kopf stehende Seiten aufrecht drehen
+	Only the page's rotation changes; the page image is not changed	Nur die Drehung der Seite ändert sich; das Seitenbild wird nicht verändert
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	Die Texterkennung ist nicht installiert: ihre Modelldateien fehlen. Installiere CleonPDF neu oder setze CLEONPDF_MODELS auf den Ordner, der sie enthält.
 	Settings	Einstellungen
 	Optional	Optional
