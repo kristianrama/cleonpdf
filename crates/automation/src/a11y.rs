@@ -514,6 +514,9 @@ impl Automation {
         if let Some(s) = a.opt_bool("skip_text_pages")? {
             settings.skip_text_pages = s;
         }
+        if let Some(d) = a.opt_bool("deskew")? {
+            settings.deskew = d;
+        }
         Ok(settings)
     }
 
@@ -540,7 +543,8 @@ impl Automation {
                     let target = child(&folder, &name);
                     write_atomic(&target, &r.bytes)?;
                     let skipped: Vec<usize> = r.pages.iter().filter(|p| p.skipped.is_some()).map(|p| p.page + 1).collect();
-                    json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped })
+                    let deskewed: Vec<usize> = r.pages.iter().filter(|p| p.deskewed.is_some()).map(|p| p.page + 1).collect();
+                    json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped, "deskewed_pages": deskewed })
                 }
                 Err(e) => json!({ "path": p, "error": e }),
             });
@@ -557,7 +561,13 @@ impl Automation {
             .iter()
             .map(|p| match &p.skipped {
                 Some(why) => json!({ "page": p.page + 1, "skipped": why }),
-                None => json!({ "page": p.page + 1, "words": p.words.len(), "already_on_page": p.already_on_page, "text": p.text() }),
+                None => {
+                    let mut page = json!({ "page": p.page + 1, "words": p.words.len(), "already_on_page": p.already_on_page, "text": p.text() });
+                    if let Some(d) = p.deskewed {
+                        page["deskewed_degrees"] = json!((f64::from(d) * 100.0).round() / 100.0);
+                    }
+                    page
+                }
             })
             .collect();
         Ok(json!({ "words": found.iter().map(|p| p.words.len()).sum::<usize>(), "pages": list }))

@@ -6573,11 +6573,11 @@ title = "Deskew"
 area = "I"
 tier = "P1"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["ocr.recognize"]
+tools = ["ocr_recognize", "ocr_recognize_files"]
+evidence = ["crates/ocr/src/deskew.rs::finds_the_tilt_of_lines_of_text", "crates/ocr/src/deskew.rs::the_straightened_copy_is_level_and_maps_back_onto_the_page", "crates/engine/src/tests.rs::recognize_text_straightens_a_tilted_scan", "crates/automation/tests/automation.rs::ocr_recognize_straightens_a_slanted_scan"]
+notes = "For reading only: Recognize Text finds the slant of a page's lines of text (projection profile, 0.5–15° either way; pictures, blank and level pages are left alone), reads a straightened copy and lays the invisible words along the slant, so search and selection follow the scanned lines (a test page at 9° read as \"Lie auick brown bx juimps\" before, cleanly now). On by default; `deskew: false` in the tools turns it off. Still missing: straightening the page image itself (Acrobat's Enhance Scans and the non-exact searchable image do), a Deskew choice in the Recognize Text dialog, slants beyond 15° and quarter turns (ocr.rotation-detection), and a check on real scans (synthetic pages only)."
 
 [[feature]]
 id = "ocr.despeckle"

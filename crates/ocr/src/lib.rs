@@ -7,10 +7,14 @@
 //! searchable image (Acrobat's "Searchable Image (Exact)": the image is left untouched).
 //!
 //! The models read the Latin alphabet (English and other languages written without accents).
+//! A page scanned at a slant is straightened for reading first ([`Deskew`]).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::path::{Path, PathBuf};
+
+pub mod deskew;
+pub use deskew::Deskew;
 
 pub use cleonpdf_fonts::helvetica_width;
 
