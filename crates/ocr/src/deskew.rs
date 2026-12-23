@@ -20,7 +20,7 @@ pub const MAX_DEGREES: f32 = 15.0;
 /// it.
 pub const MIN_DEGREES: f32 = 0.5;
 /// The image is looked at in square cells, so that its longer side has at most this many.
-const CELLS: u32 = 1000;
+pub(crate) const CELLS: u32 = 1000;
 /// At most this many ink cells are counted (a dense page is sampled evenly).
 const MAX_POINTS: usize = 200_000;
 /// Fewer ink cells than this is not enough text to judge a tilt by.
@@ -28,9 +28,9 @@ const MIN_POINTS: usize = 64;
 /// The best angle's score must beat the average over all the angles tried by this factor: a
 /// photograph or a page of shapes scores about the same at every angle and is left alone (a disc
 /// varies by under 10%; eight lines of text peak at about 15 times the average).
-const MIN_CONTRAST: f64 = 3.0;
+pub(crate) const MIN_CONTRAST: f64 = 3.0;
 /// The straightened copy may hold at most this many pixels.
-const MAX_PIXELS: u64 = 1 << 28;
+pub(crate) const MAX_PIXELS: u64 = 1 << 28;
 
 /// A tilt found in an image, and the straightened copy's geometry.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +44,7 @@ pub struct Deskew {
 
 /// The number of 8-bit channels of an image `width` × `height` held in `len` bytes: grey, RGB or
 /// RGBA.
-fn channels(len: usize, width: u32, height: u32) -> Option<usize> {
+pub(crate) fn channels(len: usize, width: u32, height: u32) -> Option<usize> {
     let n = (width as usize).checked_mul(height as usize)?;
     if n == 0 {
         return None;
@@ -53,7 +53,7 @@ fn channels(len: usize, width: u32, height: u32) -> Option<usize> {
 }
 
 /// The brightness of the pixel starting at `px` (Rec. 601 weights).
-fn luma(px: &[u8]) -> u8 {
+pub(crate) fn luma(px: &[u8]) -> u8 {
     match px {
         [r, g, b, ..] => ((*r as u32 * 299 + *g as u32 * 587 + *b as u32 * 114) / 1000) as u8,
         [v, ..] => *v,
@@ -83,11 +83,12 @@ fn otsu(hist: &[u64; 256]) -> u8 {
     level
 }
 
-/// The ink of an image, as cell positions relative to its centre (in cells), and the cell side
-/// in pixels.
-fn ink(pixels: &[u8], width: u32, height: u32) -> Option<(Vec<[f32; 2]>, u32)> {
+/// The ink of an image looked at in square cells, so that its longer side has at most `cells`
+/// of them: the inked cells' positions relative to its centre (in cells), and the cell side in
+/// pixels.
+pub(crate) fn ink(pixels: &[u8], width: u32, height: u32, cells: u32) -> Option<(Vec<[f32; 2]>, u32)> {
     let ch = channels(pixels.len(), width, height)?;
-    let cell = width.max(height).div_ceil(CELLS).max(1);
+    let cell = width.max(height).div_ceil(cells.max(1)).max(1);
     let (cw, chh) = (width.div_ceil(cell), height.div_ceil(cell));
     // The darkest pixel of each cell, so a thin stroke is not lost between samples.
     let mut dark = vec![255u8; (cw as usize).checked_mul(chh as usize)?];
@@ -127,9 +128,9 @@ fn ink(pixels: &[u8], width: u32, height: u32) -> Option<(Vec<[f32; 2]>, u32)> {
     Some((points, cell))
 }
 
-/// How sharply the ink's rows change when the image is turned level by `degrees`: the sum of the
-/// squared differences between neighbouring rows of the projection profile.
-fn score(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) -> f64 {
+/// The projection profile of the ink turned level by `degrees`: how much ink falls in each row of
+/// `rows` (which it clears first).
+pub(crate) fn profile(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) {
     let (sin, cos) = degrees.to_radians().sin_cos();
     rows.iter_mut().for_each(|r| *r = 0.0);
     let half = (rows.len() / 2) as f64;
@@ -149,7 +150,51 @@ fn score(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) -> f64 {
             }
         }
     }
+}
+
+/// How sharply the ink's rows change when the image is turned level by `degrees`: the sum of the
+/// squared differences between neighbouring rows of the projection profile.
+pub(crate) fn score(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) -> f64 {
+    profile(points, degrees, rows);
     rows.windows(2).map(|w| if let [a, b] = w { (a - b).powi(2) } else { 0.0 }).sum()
+}
+
+/// The rows a profile of an image `width` × `height` needs: every row a turned point can fall
+/// in (the cell grid's diagonal), and a margin.
+pub(crate) fn profile_rows(width: u32, height: u32) -> Vec<f64> {
+    let side = width.max(height).div_ceil(width.max(height).div_ceil(CELLS).max(1)) as usize;
+    vec![0f64; side.saturating_mul(3).saturating_add(4)]
+}
+
+/// The coarse search: each half degree within [`MAX_DEGREES`] either way, and its score.
+pub(crate) fn coarse_scores(points: &[[f32; 2]], rows: &mut [f64]) -> Vec<(f64, f64)> {
+    let steps = (MAX_DEGREES * 2.0) as i32;
+    (-steps..=steps)
+        .map(|i| {
+            let d = i as f64 * 0.5;
+            (d, score(points, d, rows))
+        })
+        .collect()
+}
+
+/// The best angle and its score, after the fine search (every twentieth of a degree) around the
+/// best of `coarse`.
+pub(crate) fn refine(points: &[[f32; 2]], coarse: &[(f64, f64)], rows: &mut [f64]) -> (f64, f64) {
+    let (mut best, mut best_score) = coarse.iter().copied().fold((0.0, f64::MIN), |b, c| if c.1 > b.1 { c } else { b });
+    let centre = best;
+    for i in -10..=10 {
+        let d = centre + i as f64 * 0.05;
+        let s = score(points, d, rows);
+        if s > best_score {
+            (best, best_score) = (d, s);
+        }
+    }
+    (best, best_score)
+}
+
+/// The mean of the scores in `coarse`.
+pub(crate) fn mean(coarse: &[(f64, f64)]) -> f64 {
+    coarse.iter().map(|c| c.1).sum::<f64>() / coarse.len().max(1) as f64
 }
 
 impl Deskew {
@@ -157,32 +202,15 @@ impl Deskew {
     /// pixels), if there is one between [`MIN_DEGREES`] and [`MAX_DEGREES`] and the image looks
     /// like text. `None` for a level page, a blank one, a picture, or bytes of the wrong length.
     pub fn detect(pixels: &[u8], width: u32, height: u32) -> Option<Deskew> {
-        let (points, _) = ink(pixels, width, height)?;
-        // Every row a turned point can fall in: the cell grid's diagonal, and a margin.
-        let side = width.max(height).div_ceil(width.max(height).div_ceil(CELLS).max(1)) as usize;
-        let mut rows = vec![0f64; side.saturating_mul(3).saturating_add(4)];
-        // Coarse: every half degree.
-        let steps = (MAX_DEGREES * 2.0) as i32;
-        let coarse: Vec<(f64, f64)> = (-steps..=steps)
-            .map(|i| {
-                let d = i as f64 * 0.5;
-                (d, score(&points, d, &mut rows))
-            })
-            .collect();
-        let mean = coarse.iter().map(|c| c.1).sum::<f64>() / coarse.len().max(1) as f64;
-        let (mut best, mut best_score) = coarse.iter().copied().fold((0.0, f64::MIN), |b, c| if c.1 > b.1 { c } else { b });
-        if !(mean > 0.0 && best_score >= mean * MIN_CONTRAST) {
+        let (points, _) = ink(pixels, width, height, CELLS)?;
+        let mut rows = profile_rows(width, height);
+        let coarse = coarse_scores(&points, &mut rows);
+        let mean = mean(&coarse);
+        let best_coarse = coarse.iter().map(|c| c.1).fold(f64::MIN, f64::max);
+        if !(mean > 0.0 && best_coarse >= mean * MIN_CONTRAST) {
             return None;
         }
-        // Fine: every twentieth of a degree around the best half degree.
-        let centre = best;
-        for i in -10..=10 {
-            let d = centre + i as f64 * 0.05;
-            let s = score(&points, d, &mut rows);
-            if s > best_score {
-                (best, best_score) = (d, s);
-            }
-        }
+        let (best, _) = refine(&points, &coarse, &mut rows);
         let degrees = best as f32;
         if degrees.abs() < MIN_DEGREES || degrees.abs() > MAX_DEGREES + 0.5 {
             return None;

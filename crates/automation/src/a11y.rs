@@ -517,6 +517,9 @@ impl Automation {
         if let Some(d) = a.opt_bool("deskew")? {
             settings.deskew = d;
         }
+        if let Some(r) = a.opt_bool("auto_rotate")? {
+            settings.auto_rotate = r;
+        }
         Ok(settings)
     }
 
@@ -544,7 +547,8 @@ impl Automation {
                     write_atomic(&target, &r.bytes)?;
                     let skipped: Vec<usize> = r.pages.iter().filter(|p| p.skipped.is_some()).map(|p| p.page + 1).collect();
                     let deskewed: Vec<usize> = r.pages.iter().filter(|p| p.deskewed.is_some()).map(|p| p.page + 1).collect();
-                    json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped, "deskewed_pages": deskewed })
+                    let turned: Vec<usize> = r.pages.iter().filter(|p| p.turned.is_some()).map(|p| p.page + 1).collect();
+                    json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped, "deskewed_pages": deskewed, "turned_pages": turned })
                 }
                 Err(e) => json!({ "path": p, "error": e }),
             });
@@ -565,6 +569,9 @@ impl Automation {
                     let mut page = json!({ "page": p.page + 1, "words": p.words.len(), "already_on_page": p.already_on_page, "text": p.text() });
                     if let Some(d) = p.deskewed {
                         page["deskewed_degrees"] = json!((f64::from(d) * 100.0).round() / 100.0);
+                    }
+                    if let Some(t) = p.turned {
+                        page["turned_degrees"] = json!(t);
                     }
                     page
                 }

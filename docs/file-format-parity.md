@@ -102,7 +102,7 @@ features total).
 | Searchable image (invisible text layer) | yes | yes (Tr 3 text fitted to word boxes) | good for English |
 | Editable text and images output | yes | no | none |
 | Languages | dozens (Latin with accents, Cyrillic, Greek, CJK, Arabic, Hebrew, Indic) | Latin without accents only (ocrs models) | **basic** (#744) |
-| Deskew, rotation, despeckle, background and halo removal, descreen | yes | no | none |
+| Deskew, rotation, despeckle, background and halo removal, descreen | yes | deskew and rotation for reading only (the image is not changed); no clean-up | **basic** |
 | Camera images (edges, perspective, whiteboard, card) | yes | no | none |
 | MRC (adaptive) compression, PDF/A output of scans | yes | no | none |
 

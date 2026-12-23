@@ -41,7 +41,8 @@ impl Default for OcrDraft {
 impl OcrDraft {
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
-        // A page scanned at a slant is straightened for reading (the default; no choice in the dialog yet).
+        // A page scanned at a slant is straightened, and one scanned sideways or upside down turned
+        // upright, for reading (the defaults; no choice in the dialog yet).
         OcrSettings { dpi: self.dpi as f32, language: self.language.clone(), skip_text_pages: !self.text_pages, ..OcrSettings::default() }
     }
 }

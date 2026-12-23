@@ -4440,6 +4440,43 @@ fn ocr_recognize_straightens_a_slanted_scan() {
     }
 }
 
+/// A page scanned sideways or upside down is turned upright before it is read and reports how
+/// its text was turned; with `auto_rotate: false` it is read as it is, and reads as nothing
+/// useful.
+#[test]
+fn ocr_recognize_turns_a_sideways_scan_upright() {
+    let dir = workdir("ocr-turn");
+    let mut a = auto(&dir);
+    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let letter = "Dear Mr Holloway,\n\nThank you for your letter of the fourth of March about the delivery\nof the cabinets to the new office. The joiners finished the last of them\nthis week, and we hope to bring them to the building on Monday morning.\n\nWith kind regards,\nThe Workshop";
+    for degrees in [90, 180, 270] {
+        let text = ok(&mut a, "doc_create", json!({ "from": "text", "text": letter }))["doc"].as_u64().unwrap();
+        // The page shown turned is the scanner's picture of a sheet fed that way round.
+        ok(&mut a, "page_rotate", json!({ "doc": text, "pages": [1], "degrees": degrees }));
+        let folder = format!("scan-{degrees}");
+        ok(&mut a, "doc_export_images", json!({ "doc": text, "folder": folder, "dpi": 150, "pages": [1] }));
+        let png = std::fs::read_dir(dir.join(&folder)).unwrap().next().unwrap().unwrap().path();
+        let scan = ok(&mut a, "doc_create", json!({ "from": "images", "paths": [png.to_string_lossy()] }))["doc"].as_u64().unwrap();
+
+        let as_is = ok(&mut a, "ocr_recognize", json!({ "doc": scan, "auto_rotate": false }));
+        assert!(as_is["pages"][0].get("turned_degrees").is_none(), "{as_is}");
+        let garbled = as_is["pages"][0]["text"].as_str().unwrap_or_default().to_lowercase();
+        assert!(!garbled.contains("cabinets") && !garbled.contains("holloway"), "{degrees}: {as_is}");
+        ok(&mut a, "edit_undo", json!({ "doc": scan }));
+
+        let r = ok(&mut a, "ocr_recognize", json!({ "doc": scan }));
+        let page = &r["pages"][0];
+        assert_eq!(page["turned_degrees"], json!(degrees), "{r}");
+        let read = page["text"].as_str().unwrap().to_lowercase();
+        for w in ["holloway", "delivery", "cabinets", "joiners", "monday", "regards", "workshop"] {
+            assert!(read.contains(w), "{degrees}: {w}: {r}");
+        }
+    }
+}
+
 /// #1028: `skip_text_pages: false` reads a picture on a page that has its own text, and the
 /// page's own words are left out (counted) instead of being added a second time.
 #[test]

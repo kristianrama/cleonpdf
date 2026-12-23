@@ -2801,7 +2801,27 @@ fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
 /// A scan of four lines of text, turned by `degrees` (positive: the lines run down to the right,
 /// as the page is shown), at 150 dpi.
 fn tilted_scan(s: &mut Session, degrees: f64) -> DocId {
-    let text = "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nSphinx of black quartz, judge my vow.\nHow vexingly quick daft zebras jump!";
+    turned_scan(s, PANGRAMS, 0, degrees)
+}
+
+/// A scan of `text` on a sheet fed `quarters` clockwise quarter turns round (1: the text's tops
+/// point right) and slanted by `degrees` along its lines, at 150 dpi.
+fn turned_scan(s: &mut Session, text: &str, quarters: u8, degrees: f64) -> DocId {
+    let (w, h, px) = text_scan_pixels(s, text, quarters, degrees);
+    let png = export::encode_png(w, h, &px).unwrap();
+    let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
+    s.open("scan.pdf", None, scan, None).unwrap()
+}
+
+/// Pangrams: more letters reach below the line than in ordinary writing, which makes the way up
+/// hardest to tell.
+const PANGRAMS: &str = "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nSphinx of black quartz, judge my vow.\nHow vexingly quick daft zebras jump!";
+
+/// A letter, as most scanned pages are: ordinary sentences.
+const LETTER: &str = "Dear Mr Holloway,\n\nThank you for your letter of the fourth of March about the delivery\nof the cabinets to the new office. The joiners finished the last of them\nthis week, and we hope to bring them to the building on Monday morning.\nPlease let us know if the loading bay will be open before nine o'clock,\nas the lorry is large and the street outside is narrow.\n\nWith kind regards,\nThe Workshop";
+
+/// The RGBA pixels of [`turned_scan`], and their size.
+fn text_scan_pixels(s: &mut Session, text: &str, quarters: u8, degrees: f64) -> (u32, u32, Vec<u8>) {
     let t = s.create_from_text("t", text).unwrap();
     let id = s.open("text.pdf", None, t, None).unwrap();
     let shot = cleonpdf_render::PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(cleonpdf_render::RenderRequest {
@@ -2812,7 +2832,7 @@ fn tilted_scan(s: &mut Session, degrees: f64) -> DocId {
     let (w, h) = (shot.width, shot.height);
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
-    let mut turned = vec![255u8; shot.rgba.len()];
+    let mut px = vec![255u8; shot.rgba.len()];
     for y in 0..h {
         for x in 0..w {
             // Nearest neighbour: the level page's pixel under this one.
@@ -2820,13 +2840,96 @@ fn tilted_scan(s: &mut Session, degrees: f64) -> DocId {
             let (sx, sy) = ((cos * dx + sin * dy + cx).round(), (-sin * dx + cos * dy + cy).round());
             if sx >= 0.0 && sy >= 0.0 && sx < w as f64 && sy < h as f64 {
                 let (i, o) = (((sy as u32 * w + sx as u32) * 4) as usize, ((y * w + x) * 4) as usize);
-                turned[o..o + 4].copy_from_slice(&shot.rgba[i..i + 4]);
+                px[o..o + 4].copy_from_slice(&shot.rgba[i..i + 4]);
             }
         }
     }
-    let png = export::encode_png(w, h, &turned).unwrap();
-    let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
-    s.open("scan.pdf", None, scan, None).unwrap()
+    // Clockwise quarter turns: (x, y) → (h - 1 - y, x), the size swapped.
+    let (mut w, mut h) = (w, h);
+    for _ in 0..quarters % 4 {
+        let mut next = vec![255u8; px.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let (i, o) = (((y * w + x) * 4) as usize, (((x * h) + (h - 1 - y)) * 4) as usize);
+                next[o..o + 4].copy_from_slice(&px[i..i + 4]);
+            }
+        }
+        (px, w, h) = (next, h, w);
+    }
+    (w, h, px)
+}
+
+/// How a scan of real text is turned is told from its pixels alone (no models needed): sideways
+/// either way, upside down, and upright, also at a slant. Pangrams, with far more letters
+/// reaching below the line than ordinary writing, may be left as they are, but are never turned
+/// the wrong way.
+#[test]
+fn the_turn_of_a_scan_is_found_from_its_letters() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for quarters in 0..4u8 {
+        let want = (quarters > 0).then_some(u16::from(quarters) * 90);
+        for degrees in [0.0, -6.0, 8.0, 14.0] {
+            let (w, h, px) = text_scan_pixels(&mut s, LETTER, quarters, degrees);
+            assert_eq!(ocr::Turn::detect(&px, w, h).map(|t| t.degrees()), want, "a letter, {quarters} quarter turns at {degrees}°");
+            let (w, h, px) = text_scan_pixels(&mut s, PANGRAMS, quarters, degrees);
+            let found = ocr::Turn::detect(&px, w, h).map(|t| t.degrees());
+            assert!(found.is_none() || found == want, "pangrams, {quarters} quarter turns at {degrees}°: {found:?}");
+        }
+    }
+}
+
+/// A page scanned sideways or upside down is read from an upright copy, and its invisible words
+/// run along the turned lines.
+#[test]
+fn recognize_text_turns_a_sideways_scan_upright() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    // In user space (y up) a line's words run down the page when the text's tops point right,
+    // right to left when it is upside down, and up the page when its tops point left.
+    let directions = [(1u8, [0.0, -1.0]), (2, [-1.0, 0.0]), (3, [0.0, 1.0])];
+    for (quarters, direction) in directions {
+        for degrees in [0.0, 7.0] {
+            let id = turned_scan(&mut s, LETTER, quarters, degrees);
+            let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
+            let case = format!("{quarters} quarter turns at {degrees}°");
+            assert_eq!(found[0].turned, Some(u16::from(quarters) * 90), "{case}");
+            let slant = found[0].deskewed.unwrap_or(0.0);
+            assert!((f64::from(slant) - degrees).abs() < 0.3, "{case}: {slant}");
+            let text = found[0].text().to_lowercase();
+            for w in ["holloway", "delivery", "cabinets", "joiners", "monday", "loading", "lorry", "narrow", "regards", "workshop"] {
+                assert!(text.contains(w), "{case}: {w}: {text}");
+            }
+            // "thank" and "delivery" begin and end the same line.
+            let word = |name: &str| found[0].words.iter().find(|w| w.text.to_lowercase().contains(name)).unwrap();
+            let (first, last) = (word("thank"), word("delivery"));
+            let run = [last.origin[0] - first.origin[0], last.origin[1] - first.origin[1]];
+            let along = |v: [f64; 2]| (v[0] * direction[0] + v[1] * direction[1]) / v[0].hypot(v[1]);
+            assert!(run[0].hypot(run[1]) > 200.0 && along(run) > 0.95, "{case}: {first:?} {last:?}");
+            // Each word runs the same way.
+            assert!(along(first.across) > 0.95 && along(last.across) > 0.95, "{case}: {first:?} {last:?}");
+            let page = page_texts(&s, id)[0].to_lowercase();
+            assert!(page.contains("cabinets") && page.contains("lorry"), "{case}: {page}");
+        }
+    }
+}
+
+/// Turning upright can be switched off: a sideways page is then read as it is, and gives
+/// nothing like its words.
+#[test]
+fn recognize_text_reads_a_sideways_scan_as_it_is_when_asked() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = turned_scan(&mut s, LETTER, 1, 0.0);
+    let found = s.recognize_text(id, &[], ocr::OcrSettings { auto_rotate: false, ..Default::default() }).unwrap();
+    assert_eq!(found[0].turned, None);
+    let text = found[0].text().to_lowercase();
+    assert!(!text.contains("cabinets") && !text.contains("holloway"), "{text}");
 }
 
 /// A page scanned 9° off level is read from a straightened copy (read as it is, most words come

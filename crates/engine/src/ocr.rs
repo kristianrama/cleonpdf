@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use cleonpdf_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
-pub use cleonpdf_ocr::{Deskew, LANGUAGES, Models, Ocr, OcrError, PlacedWord};
+pub use cleonpdf_ocr::{Deskew, LANGUAGES, Models, Ocr, OcrError, PlacedWord, Turn};
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -27,6 +27,9 @@ pub struct OcrSettings {
     /// Straighten a page scanned at a slant before reading it ([`Deskew`]), and lay its words
     /// along the slant. The page image is not changed.
     pub deskew: bool,
+    /// Turn a page scanned sideways or upside down upright before reading it ([`Turn`]), and lay
+    /// its words along the turned lines. The page image is not changed.
+    pub auto_rotate: bool,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -50,7 +53,7 @@ fn covered(word: [f32; 4], text: &[[f32; 4]]) -> f32 {
 
 impl Default for OcrSettings {
     fn default() -> Self {
-        OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, deskew: true }
+        OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, deskew: true, auto_rotate: true }
     }
 }
 
@@ -66,6 +69,9 @@ pub struct OcrPage {
     /// The slant the page was straightened by before it was read, in degrees (positive: its
     /// lines ran down to the right).
     pub deskewed: Option<f32>,
+    /// How far the page's text was turned, clockwise in degrees (90, 180 or 270), if it was turned
+    /// upright before it was read.
+    pub turned: Option<u16>,
 }
 
 impl OcrPage {
@@ -116,7 +122,7 @@ impl OcrJob {
                 break;
             }
             let Some(info) = self.infos.get(page) else { continue };
-            let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), deskewed: None };
+            let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), deskewed: None, turned: None };
             // The boxes of the page's own text (an earlier OCR layer's included), in view space.
             let existing: Vec<[f32; 4]> = r
                 .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
@@ -136,13 +142,20 @@ impl OcrJob {
                 out.push(skip(&e));
                 continue;
             }
-            // A page scanned at a slant is read from a level copy; the words found in it are
-            // mapped back onto the page image.
-            let deskew = if self.settings.deskew { Deskew::detect(&shot.rgba, shot.width, shot.height) } else { None };
-            let straight = deskew.and_then(|d| Some((d, d.straighten(&shot.rgba)?)));
+            // A page scanned sideways or upside down is read from an upright copy, and one scanned
+            // at a slant from a level copy of that; the words found are mapped back onto the page
+            // image.
+            let turn = if self.settings.auto_rotate { Turn::detect(&shot.rgba, shot.width, shot.height) } else { None };
+            let upright = turn.and_then(|t| Some((t, t.upright(&shot.rgba)?)));
+            let (pixels, width, height) = match &upright {
+                Some((t, grey)) => (grey.as_slice(), t.size().0, t.size().1),
+                None => (&shot.rgba[..], shot.width, shot.height),
+            };
+            let deskew = if self.settings.deskew { Deskew::detect(pixels, width, height) } else { None };
+            let straight = deskew.and_then(|d| Some((d, d.straighten(pixels)?)));
             let read = match &straight {
                 Some((d, grey)) => ocr.recognize(grey, d.size().0, d.size().1),
-                None => ocr.recognize(&shot.rgba, shot.width, shot.height),
+                None => ocr.recognize(pixels, width, height),
             };
             let lines = match read {
                 Ok(l) => l,
@@ -151,16 +164,19 @@ impl OcrJob {
                     continue;
                 }
             };
-            let deskew = straight.map(|(d, _)| d);
-            let to_image = |x: f32, y: f32| deskew.map_or([x, y], |d| d.to_source(x, y));
+            let (deskew, turn) = (straight.map(|(d, _)| d), upright.map(|(t, _)| t));
+            let to_image = |x: f32, y: f32| {
+                let [x, y] = deskew.map_or([x, y], |d| d.to_source(x, y));
+                turn.map_or([x, y], |t| t.to_source(x, y))
+            };
             let scale = shot.width as f32 / info.width.max(1e-3);
             let to_user = |x: f32, y: f32| {
                 let [x, y] = to_image(x, y);
                 let [u, v] = info.view_to_user(x / scale, y / scale);
                 [u as f64, v as f64]
             };
-            // The box a word covers on the page image, in view space (a straightened word's box
-            // turns with the page).
+            // The box a word covers on the page image, in view space (a straightened or turned
+            // word's box turns with the page).
             let view_box = |[l, t, r, b]: [f32; 4]| {
                 let corners = [to_image(l, t), to_image(r, t), to_image(l, b), to_image(r, b)];
                 let (xs, ys) = (corners.map(|c| c[0] / scale), corners.map(|c| c[1] / scale));
@@ -175,7 +191,14 @@ impl OcrJob {
             let (fresh, already): (Vec<_>, Vec<_>) =
                 lines.iter().flat_map(|l| &l.words).partition(|w| covered(view_box(w.rect), &existing) < ALREADY_ON_PAGE);
             let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect();
-            out.push(OcrPage { page, words, already_on_page: already.len(), skipped: None, deskewed: deskew.map(|d| d.degrees()) });
+            out.push(OcrPage {
+                page,
+                words,
+                already_on_page: already.len(),
+                skipped: None,
+                deskewed: deskew.map(|d| d.degrees()),
+                turned: turn.map(|t| t.degrees()),
+            });
         }
         progress(total, total);
         out
