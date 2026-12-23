@@ -62,7 +62,7 @@ pub(crate) fn luma(px: &[u8]) -> u8 {
 }
 
 /// Otsu's threshold of a brightness histogram: the level that best splits it into ink and paper.
-fn otsu(hist: &[u64; 256]) -> u8 {
+pub(crate) fn otsu(hist: &[u64; 256]) -> u8 {
     let total: u64 = hist.iter().sum();
     let sum: f64 = hist.iter().enumerate().map(|(i, n)| i as f64 * *n as f64).sum();
     let (mut below, mut below_sum, mut best, mut level) = (0u64, 0.0f64, -1.0f64, 0u8);

@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use cleonpdf_engine::DocId;
-use cleonpdf_engine::ocr::{LANGUAGES, OcrPage, OcrSettings};
+use cleonpdf_engine::ocr::{LANGUAGES, Language, OcrPage, OcrSettings};
 use egui::{Align, Layout};
 
 use crate::theme::{self, Tokens};
@@ -25,7 +25,8 @@ pub struct OcrDraft {
     pub pages: OcrPages,
     pub from: usize,
     pub to: usize,
-    pub language: String,
+    /// The document's language, once chosen (see [`OcrDraft::language`]).
+    pub language: Option<&'static str>,
     /// "Downsample to" resolution.
     pub dpi: u32,
     /// Also recognize pages that already have text (pictures on them; their text isn't added again).
@@ -36,18 +37,29 @@ pub struct OcrDraft {
 
 impl Default for OcrDraft {
     fn default() -> Self {
-        OcrDraft { pages: OcrPages::All, from: 1, to: 1, language: "en".into(), dpi: 300, text_pages: false, rotate_pages: true }
+        OcrDraft { pages: OcrPages::All, from: 1, to: 1, language: None, dpi: 300, text_pages: false, rotate_pages: true }
     }
 }
 
 impl OcrDraft {
+    /// The code of the document's language: the one chosen, or else the interface's, if text can be
+    /// recognized in it, or English.
+    pub fn language(&self) -> &'static str {
+        let interface = || {
+            let code = crate::i18n::current().code();
+            // A regional catalog (`pt-br`) stands for its language.
+            Language::find(code).or_else(|| Language::find(code.split('-').next().unwrap_or(code)))
+        };
+        self.language.or_else(|| interface().map(|l| l.code)).unwrap_or("en")
+    }
+
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
         // A page scanned at a slant is straightened, and one scanned sideways or upside down turned
         // upright, for reading (the defaults); the dialog chooses whether the page is rotated too.
         OcrSettings {
             dpi: self.dpi as f32,
-            language: self.language.clone(),
+            language: self.language().into(),
             skip_text_pages: !self.text_pages,
             rotate_pages: self.rotate_pages,
             ..OcrSettings::default()
@@ -79,7 +91,7 @@ pub struct OcrRun {
 
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut CleonPdfApp, t: &Tokens) -> (bool, bool) {
     let pages = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
-    let available = cleonpdf_engine::ocr::available();
+    let available = cleonpdf_engine::ocr::available(app.ocr_draft.language());
     let d = &mut app.ocr_draft;
     d.to = d.to.clamp(1, pages);
     d.from = d.from.clamp(1, d.to);
@@ -107,10 +119,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut CleonPdfApp, t: &Tokens) -> (boo
     group(ui, "Settings", &mut |ui| {
         egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(tl!("Document language"));
-            let name = LANGUAGES.iter().find(|l| l.0 == d.language).map_or("English", |l| l.1);
-            egui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name)).width(220.0).show_ui(ui, |ui| {
-                for (code, name) in LANGUAGES {
-                    ui.selectable_value(&mut d.language, (*code).to_string(), tl!(*name));
+            let name = Language::find(d.language()).map_or("English", |l| l.name);
+            egui::ComboBox::from_id_salt("ocr-language").selected_text(name).width(220.0).show_ui(ui, |ui| {
+                // Each in its own language, as in the interface language list.
+                for l in LANGUAGES {
+                    if ui.selectable_label(d.language() == l.code, l.name).clicked() {
+                        d.language = Some(l.code);
+                    }
                 }
             });
             ui.end_row();
@@ -177,11 +192,12 @@ impl CleonPdfApp {
             OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
         };
         let settings = d.settings();
+        let language = settings.language.clone();
         let Some(job) = self.session.ocr_job(id, &pages, settings) else { return };
         let progress = Arc::new(Mutex::new(OcrProgress { total: job.pages.len(), ..Default::default() }));
         let p = progress.clone();
         let work = move || {
-            let result = cleonpdf_engine::ocr::engine().map(|ocr| {
+            let result = cleonpdf_engine::ocr::engine(&language).map(|ocr| {
                 job.run(&ocr, |done, total| {
                     let Ok(mut s) = p.lock() else { return false };
                     s.done = done;
@@ -240,7 +256,7 @@ impl CleonPdfApp {
         let work = move || {
             crate::i18n::set_current(lang);
             let (mut ok, mut words, mut failed) = (0, 0, Vec::new());
-            match cleonpdf_engine::ocr::engine() {
+            match cleonpdf_engine::ocr::engine(&settings.language) {
                 Err(e) => failed.push(e),
                 Ok(ocr) => {
                     for (i, (name, bytes)) in files.into_iter().enumerate() {

@@ -506,7 +506,7 @@ impl Automation {
             settings.dpi = d.clamp(72.0, 600.0) as f32;
         }
         if let Some(l) = a.opt_str("language")? {
-            if !cleonpdf_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
+            if cleonpdf_engine::ocr::Language::find(l).is_none() {
                 return Err(ToolError::InvalidArgs(format!("unsupported language {l:?}")));
             }
             settings.language = l.into();
@@ -536,7 +536,7 @@ impl Automation {
             self.resolve(p, true)?;
         }
         std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
-        let ocr = cleonpdf_engine::ocr::engine().map_err(failed)?;
+        let ocr = cleonpdf_engine::ocr::engine(&settings.language).map_err(failed)?;
         let mut out = Vec::new();
         for p in paths {
             let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document.pdf".into());
@@ -590,8 +590,9 @@ impl Automation {
     pub(crate) fn ocr_status(&self) -> Result<Value> {
         use cleonpdf_engine::ocr;
         let dirs: Vec<String> = ocr::Models::search_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
-        let langs: Vec<Value> = ocr::LANGUAGES.iter().map(|(c, n)| json!({ "code": c, "name": n })).collect();
-        Ok(json!({ "available": ocr::available(), "search_dirs": dirs, "languages": langs }))
+        let langs: Vec<Value> =
+            ocr::LANGUAGES.iter().map(|l| json!({ "code": l.code, "name": l.name, "available": ocr::available(l.code) })).collect();
+        Ok(json!({ "available": ocr::available("en"), "search_dirs": dirs, "languages": langs }))
     }
 }
 

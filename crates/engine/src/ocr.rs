@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use cleonpdf_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
-pub use cleonpdf_ocr::{Deskew, LANGUAGES, Models, Ocr, OcrError, PlacedWord, Turn};
+pub use cleonpdf_ocr::{Deskew, LANGUAGES, Language, Models, Ocr, OcrError, PlacedWord, Turn};
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -18,7 +18,7 @@ use crate::{DocId, Edit, EditError, Session};
 pub struct OcrSettings {
     /// Resolution pages are rendered at for recognition (Acrobat's "Downsample to" choices).
     pub dpi: f32,
-    /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
+    /// Language code from [`LANGUAGES`]: the language the page is written in.
     pub language: String,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
@@ -93,21 +93,26 @@ impl OcrPage {
     }
 }
 
-/// The recogniser, loaded once (it takes a moment) and shared.
-pub fn engine() -> Result<Arc<Ocr>, String> {
+/// The recogniser for `language` (a code of [`LANGUAGES`]). Loading takes a moment, so the last one
+/// is kept and shared; another language its models read costs nothing.
+pub fn engine(language: &str) -> Result<Arc<Ocr>, String> {
     static OCR: Mutex<Option<Arc<Ocr>>> = Mutex::new(None);
     let mut slot = OCR.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(o) = slot.as_ref() {
+    if let Some(o) = slot.as_ref().filter(|o| o.language().code == language) {
         return Ok(o.clone());
     }
-    let o = Arc::new(Ocr::find().map_err(|e| e.to_string())?);
+    let o = match slot.as_ref().and_then(|o| o.with_language(language)) {
+        Some(o) => o,
+        None => Ocr::find(language).map_err(|e| e.to_string())?,
+    };
+    let o = Arc::new(o);
     *slot = Some(o.clone());
     Ok(o)
 }
 
-/// Whether the recognition models are installed.
-pub fn available() -> bool {
-    Models::find().is_some()
+/// Whether the models that read `language` are installed.
+pub fn available(language: &str) -> bool {
+    Language::find(language).is_some_and(|l| Models::find(l.script).is_some())
 }
 
 /// Everything recognition needs from a document, detached from the session.
@@ -286,7 +291,7 @@ impl Session {
         if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
             return Err(why);
         }
-        let ocr = engine()?;
+        let ocr = engine(&job.settings.language)?;
         let found = job.run(&ocr, |_, _| true);
         self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
         Ok(found)

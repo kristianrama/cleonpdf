@@ -6457,7 +6457,7 @@ status = "shipped"
 commands = ["ocr.recognize"]
 tools = ["ocr_recognize", "ocr_status"]
 evidence = ["crates/engine/src/tests.rs::recognize_text_makes_a_scanned_page_searchable", "crates/automation/tests/automation.rs::ocr_tools_make_a_scan_searchable", "crates/ui-egui/tests/ocr.rs::recognize_text_dialog_adds_searchable_text"]
-notes = "ocrs engine (MIT/Apache) with CC-BY-SA models fetched by `cargo xtask models`; the desktop release packages ship them (#103; packaging/env.sh stage_models), the web build does not yet; runs on a worker thread with progress; one undoable step; pages with text are skipped unless asked (ocr.skip-renderable-text)."
+notes = "The PP-OCR models (PaddleOCR, Apache-2.0), fetched by `cargo xtask models` and run by rten in our own pipeline (crates/ocr/src/reader.rs); the desktop release packages ship them (#103; packaging/env.sh stage_models), the web build does not yet; runs on a worker thread with progress; one undoable step; pages with text are skipped unless asked (ocr.skip-renderable-text)."
 
 [[feature]]
 id = "ocr.recognize-range"
@@ -6492,8 +6492,8 @@ milestone = "M10"
 status = "partial"
 commands = ["ocr.recognize"]
 tools = ["ocr_recognize"]
-evidence = ["crates/ui-egui/tests/ocr.rs::recognize_text_dialog_adds_searchable_text"]
-notes = "Language choice exists, but the models read only the Latin alphabet without accents (English)."
+evidence = ["crates/ui-egui/tests/ocr.rs::recognize_text_dialog_adds_searchable_text", "crates/engine/src/tests.rs::recognize_text_reads_accented_letters", "crates/ocr/src/languages.rs::letters_the_language_does_not_have_count_less"]
+notes = "23 languages written in the Latin alphabet: Catalan, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Hungarian, Italian, Latvian, Lithuanian, Norwegian, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish and Turkish. The language settles doubtful accents, and starts as the interface's. Measured on synthetic scans at 150 and 300 dpi (blur, noise, JPEG): 0 to 3% of characters wrong. Known: ¡ and „ are not in the model's alphabet and are left out; ť and ű are at times read as t and ü. Still missing: every other script, several languages on one page, and a check on real scans."
 
 [[feature]]
 id = "ocr.searchable-image"
@@ -6505,7 +6505,7 @@ status = "partial"
 commands = ["ocr.recognize"]
 tools = ["ocr_recognize"]
 evidence = ["crates/engine/src/tests.rs::recognize_text_makes_a_scanned_page_searchable"]
-notes = "Invisible text (Tr 3) fitted to each word box; the image is not deskewed or downsampled (exact mode only)."
+notes = "Invisible text (Tr 3) fitted to each word box; words standard Helvetica can't hold are written in a font of blank glyphs with a ToUnicode map (crates/fonts/src/invisible.rs), about 1 KB a page. The image is not deskewed or downsampled (exact mode only)."
 
 [[feature]]
 id = "ocr.searchable-image-exact"
@@ -6701,7 +6701,7 @@ notes = ""
 
 [[feature]]
 id = "ocr.ocr-engines"
-title = "Pluggable OCR engines (ocrs default; tesseract optional)"
+title = "Pluggable OCR engines (PP-OCR default; tesseract optional)"
 area = "I"
 tier = "P1"
 milestone = "M10"

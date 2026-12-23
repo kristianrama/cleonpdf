@@ -1,37 +1,35 @@
 //! cleonpdf-ocr — Scan & OCR ▸ Recognize text (L4).
 //!
-//! Recognition runs the ocrs engine (MIT/Apache-2.0) with its pre-trained models (CC-BY-SA-4.0,
-//! fetched by `cargo xtask models`; see ATTRIBUTION.toml). The caller renders a page to pixels;
+//! Recognition runs the PP-OCR models (PaddleOCR, Apache-2.0, fetched by `cargo xtask models`; see
+//! ATTRIBUTION.toml) on the rten runtime: one finds the lines of text, another reads them
+//! ([`reader`]) in the languages of [`LANGUAGES`]. The caller renders a page to pixels;
 //! [`Ocr::recognize`] finds the words in them, and [`text_layer`] turns words placed in user space
 //! into page content: invisible text (rendering mode 3) over each word, so the page becomes a
 //! searchable image (Acrobat's "Searchable Image (Exact)": the image is left untouched).
 //!
-//! The models read the Latin alphabet (English and other languages written without accents).
 //! A page scanned sideways or upside down is turned upright for reading first ([`Turn`]), and one
 //! scanned at a slant is straightened ([`Deskew`]).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+mod alphabet;
 pub mod deskew;
+mod languages;
+pub mod lines;
 pub mod orient;
+pub mod reader;
 pub use deskew::Deskew;
+pub use languages::{LANGUAGES, Language, Script};
 pub use orient::Turn;
 
 pub use cleonpdf_fonts::helvetica_width;
 
-/// The model files, as named in ATTRIBUTION.toml.
-pub const DETECTION_MODEL: &str = "text-detection.rten";
-pub const RECOGNITION_MODEL: &str = "text-recognition.rten";
-
-/// The recognition model's alphabet, as it was trained (ocrs-models' `DEFAULT_ALPHABET`): its
-/// output classes follow this order. The ocrs crate's own copy has an `E` where the training had
-/// `€`, which made a scanned "€250" read as "E250".
-pub const ALPHABET: &str = " 0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~€ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-/// The languages the models read (ISO 639-1); all use the Latin alphabet without accents.
-pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
+/// The model that finds lines of text in any script, as named in ATTRIBUTION.toml. The ones that
+/// read them are named by [`Script::files`].
+pub const FINDER_MODEL: &str = "ppocrv6-tiny-det.onnx";
 
 #[derive(Debug, thiserror::Error)]
 pub enum OcrError {
@@ -45,26 +43,28 @@ pub enum OcrError {
     Recognize(String),
     #[error("the image is empty")]
     EmptyImage,
+    #[error("text can't be recognized in the language {0:?}")]
+    Language(String),
 }
 
-/// Where the two model files are.
+/// A folder that holds the models.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Models {
-    pub detection: PathBuf,
-    pub recognition: PathBuf,
+    dir: PathBuf,
 }
 
 impl Models {
-    /// The models in `dir`, if both files are there.
-    pub fn in_dir(dir: &Path) -> Option<Models> {
-        let m = Models { detection: dir.join(DETECTION_MODEL), recognition: dir.join(RECOGNITION_MODEL) };
-        (m.detection.is_file() && m.recognition.is_file()).then_some(m)
+    /// The models in `dir`, if the ones that `script` needs are there.
+    pub fn in_dir(dir: &Path, script: Script) -> Option<Models> {
+        let (model, characters) = script.files();
+        [FINDER_MODEL, model, characters].iter().all(|f| dir.join(f).is_file()).then(|| Models { dir: dir.to_path_buf() })
     }
 
-    /// Look for the models: `$CLEONPDF_MODELS`, then where the release packages install them
-    /// beside the executable ([`Models::dirs_beside_exe`]), then the source tree's `assets/models/`.
-    pub fn find() -> Option<Models> {
-        Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
+    /// Look for the models that read `script`: in `$CLEONPDF_MODELS`, then where the release
+    /// packages install them beside the executable ([`Models::dirs_beside_exe`]), then in the
+    /// source tree's `assets/models/`.
+    pub fn find(script: Script) -> Option<Models> {
+        Self::search_dirs().iter().find_map(|d| Self::in_dir(d, script))
     }
 
     /// The directories [`Models::find`] looks in, in order.
@@ -110,62 +110,45 @@ impl Line {
     }
 }
 
-/// A loaded recogniser. Loading takes a moment; keep one and reuse it.
+/// A loaded recogniser for one language. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
-    engine: ocrs::OcrEngine,
+    finder: Arc<reader::Finder>,
+    reader: Arc<reader::Reader>,
+    language: &'static Language,
 }
 
 impl Ocr {
-    pub fn load(models: &Models) -> Result<Ocr, OcrError> {
-        let load = |p: &Path| rten::Model::load_file(p).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()));
-        let params = ocrs::OcrEngineParams {
-            detection_model: Some(load(&models.detection)?),
-            recognition_model: Some(load(&models.recognition)?),
-            alphabet: Some(ALPHABET.into()),
-            ..Default::default()
-        };
-        let engine = ocrs::OcrEngine::new(params).map_err(|e| OcrError::Load("ocr engine".into(), e.to_string()))?;
-        Ok(Ocr { engine })
+    /// Load the models that read `language` (a code of [`LANGUAGES`]).
+    pub fn load(models: &Models, language: &str) -> Result<Ocr, OcrError> {
+        let language = Language::find(language).ok_or_else(|| OcrError::Language(language.into()))?;
+        let (model, characters) = language.script.files();
+        Ok(Ocr {
+            finder: Arc::new(reader::Finder::load(&models.dir.join(FINDER_MODEL))?),
+            reader: Arc::new(reader::Reader::load(&models.dir.join(model), &models.dir.join(characters))?),
+            language,
+        })
     }
 
     /// Load the models found by [`Models::find`].
-    pub fn find() -> Result<Ocr, OcrError> {
-        Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+    pub fn find(language: &str) -> Result<Ocr, OcrError> {
+        let script = Language::find(language).ok_or_else(|| OcrError::Language(language.into()))?.script;
+        Self::load(&Models::find(script).ok_or(OcrError::NoModels)?, language)
     }
 
-    /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
+    /// The same models for another language, if they read it.
+    pub fn with_language(&self, language: &str) -> Option<Ocr> {
+        let language = Language::find(language).filter(|l| l.script == self.language.script)?;
+        Some(Ocr { finder: self.finder.clone(), reader: self.reader.clone(), language })
+    }
+
+    pub fn language(&self) -> &'static Language {
+        self.language
+    }
+
+    /// Recognise the text in a grey, RGB or RGBA image, `width` × `height` pixels: its lines, in
+    /// reading order.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
-        if width == 0 || height == 0 || pixels.is_empty() {
-            return Err(OcrError::EmptyImage);
-        }
-        // ocrs wants 1 or 3 channels.
-        let rgb: std::borrow::Cow<[u8]> = if pixels.len() == (width * height * 4) as usize {
-            pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>().into()
-        } else {
-            pixels.into()
-        };
-        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
-        let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
-        let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-        let found = self.engine.detect_words(&input).map_err(|e| err(&e))?;
-        let lines = self.engine.find_text_lines(&input, &found);
-        let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
-        use ocrs::TextItem;
-        Ok(read
-            .into_iter()
-            .flatten()
-            .map(|line| Line {
-                words: line
-                    .words()
-                    .map(|w| {
-                        let r = w.bounding_rect();
-                        Word { text: w.to_string(), rect: [r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32] }
-                    })
-                    .filter(|w| !w.text.trim().is_empty())
-                    .collect(),
-            })
-            .filter(|l| !l.words.is_empty())
-            .collect())
+        self.reader.read(&self.finder.find(pixels, width, height)?, self.language)
     }
 }
 
@@ -218,16 +201,45 @@ fn num(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
-/// Page content that writes `words` as invisible text in `/PCHelv` (standard Helvetica,
-/// WinAnsiEncoding), each word stretched to its box so selection and search highlight the
-/// right place. Marked content `/OCR` so it can be told apart from the page's own text.
-pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
+/// The text layer of a page: its content, and what its font must hold.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextLayer {
+    pub content: Vec<u8>,
+    /// The characters written in the font named by the caller, in the order of their codes
+    /// ([`cleonpdf_fonts::invisible::code`]). Empty when the page needs no such font.
+    pub characters: Vec<char>,
+}
+
+/// Page content that writes `words` as invisible text, each word stretched to its box so selection
+/// and search highlight the right place. Words that standard Helvetica (WinAnsiEncoding) can hold
+/// are written in `/PCHelv`, the others in `/{font}`, a [`cleonpdf_fonts::invisible`] font of
+/// [`TextLayer::characters`]. Marked content `/OCR`, so it can be told apart from the page's own
+/// text.
+pub fn text_layer(words: &[PlacedWord], font: &str) -> TextLayer {
+    use cleonpdf_fonts::invisible;
+    let western = |w: &PlacedWord| cleonpdf_fonts::first_non_win_ansi(&w.text).is_none();
+    let characters: Vec<char> = {
+        let all: std::collections::BTreeSet<char> = words.iter().filter(|w| !western(w)).flat_map(|w| w.text.chars()).collect();
+        all.into_iter().take(invisible::MAX_CHARS).collect()
+    };
     let mut out = b"/OCR BMC\nBT\n3 Tr\n/PCHelv 1 Tf\n".to_vec();
+    let mut in_helvetica = true;
     for w in words {
-        let width = helvetica_width(&w.text, 1.0);
+        let helvetica = western(w);
+        let width = if helvetica { helvetica_width(&w.text, 1.0) } else { invisible::width(&w.text) };
         let height = w.up[0].hypot(w.up[1]);
         if width <= 0.0 || height <= 0.0 {
             continue;
+        }
+        let text = if helvetica {
+            cleonpdf_fonts::literal(&cleonpdf_fonts::win_ansi(&w.text))
+        } else {
+            let codes = w.text.chars().filter_map(|c| characters.binary_search(&c).ok().and_then(invisible::code));
+            format!("<{}>", codes.map(|c| format!("{c:04X}")).collect::<String>()).into_bytes()
+        };
+        if helvetica != in_helvetica {
+            out.extend_from_slice(format!("/{} 1 Tf\n", if helvetica { "PCHelv" } else { font }).as_bytes());
+            in_helvetica = helvetica;
         }
         // The em square: the word's own ink (cap height or x-height, descenders or not) spans the
         // box, so the text is as tall as the scanned word; its width is stretched to fit the word.
@@ -239,11 +251,11 @@ pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
         let nums: Vec<String> = m.iter().map(|v| num(*v)).collect();
         out.extend_from_slice(nums.join(" ").as_bytes());
         out.extend_from_slice(b" Tm ");
-        out.extend(cleonpdf_fonts::literal(&cleonpdf_fonts::win_ansi(&w.text)));
+        out.extend(text);
         out.extend_from_slice(b" Tj\n");
     }
     out.extend_from_slice(b"ET\nEMC\n");
-    out
+    TextLayer { content: out, characters }
 }
 
 #[cfg(test)]
@@ -260,18 +272,31 @@ mod tests {
         assert_eq!(w.up, [0.0, 20.0]);
     }
 
-    /// The text layer is Helvetica in WinAnsiEncoding: every character the model can recognise
-    /// must be one it can hold, or recognised text would be saved as `?`. A model with a wider
-    /// alphabet (Chinese, for example) needs a text layer in another font first.
+    /// Words Helvetica can't hold are written in the caller's font, by code, and the rest stays in
+    /// Helvetica; nothing is written as `?`.
     #[test]
-    fn the_model_alphabet_fits_the_text_layer_font() {
-        assert_eq!(cleonpdf_fonts::first_undrawable(ALPHABET), None);
+    fn words_beyond_western_europe_use_the_unicode_font() {
+        let word = |text: &str| PlacedWord { text: text.into(), origin: [0.0, 0.0], across: [30.0, 0.0], up: [0.0, 9.0] };
+        let layer = text_layer(&[word("città"), word("łza"), word("źle"), word("ok")], "PCText0");
+        assert_eq!(
+            layer.characters,
+            ['a', 'e', 'l', 'z', 'ź', 'ł'].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+        );
+        let s = String::from_utf8_lossy(&layer.content).into_owned();
+        // Sorted: a e l z ł ź.
+        let order = ["/PCHelv 1 Tf", "(citt", "/PCText0 1 Tf", "<000500040001>", "<000600030002>", "/PCHelv 1 Tf", "(ok)"];
+        let mut at = 0;
+        for part in order {
+            at += s[at..].find(part).unwrap_or_else(|| panic!("{part} after {at}: {s}")) + part.len();
+        }
+        assert!(!s.contains('?'), "{s}");
+        assert!(text_layer(&[word("ok")], "PCText0").characters.is_empty());
     }
 
     #[test]
     fn text_layer_is_invisible_text_fitted_to_each_box() {
         let w = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
-        let s = String::from_utf8(text_layer(&[w])).unwrap();
+        let s = String::from_utf8(text_layer(&[w], "F").content).unwrap();
         assert!(s.contains("3 Tr") && s.contains("/PCHelv 1 Tf"), "{s}");
         let width = helvetica_width("Hi", 1.0);
         // "Hi" has no descender: its box spans the cap height, from the baseline up.
@@ -291,7 +316,7 @@ mod tests {
         assert_eq!(ink_extent("Corporation"), (CAP_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("--"), (BOX_EM - DESCENT, -DESCENT));
         let w = PlacedWord { text: "gap".into(), origin: [0.0, 100.0], across: [20.0, 0.0], up: [0.0, 7.3] };
-        let s = String::from_utf8(text_layer(&[w])).unwrap();
+        let s = String::from_utf8(text_layer(&[w], "F").content).unwrap();
         let em = 7.3 / (X_HEIGHT + DESCENT);
         assert!(s.contains(&format!(" 0 0 {} 0 {} Tm (gap) Tj", num(em), num(100.0 + em * DESCENT))), "{s}");
     }
@@ -324,27 +349,19 @@ mod tests {
             let (exe_dir, models_dir) = (root.join(exe_dir), root.join(models_dir));
             std::fs::create_dir_all(&exe_dir).unwrap();
             std::fs::create_dir_all(&models_dir).unwrap();
-            let found = || Models::dirs_beside_exe(&exe_dir).iter().find_map(|d| Models::in_dir(d));
+            let found = || Models::dirs_beside_exe(&exe_dir).iter().find_map(|d| Models::in_dir(d, Script::Latin));
             assert_eq!(found(), None, "{name}: no models yet");
-            for file in [DETECTION_MODEL, RECOGNITION_MODEL] {
+            let (model, characters) = Script::Latin.files();
+            for file in [FINDER_MODEL, model, characters] {
                 std::fs::write(models_dir.join(file), b"model").unwrap();
             }
             let models = found().unwrap_or_else(|| panic!("{name}: models in {} not found", models_dir.display()));
-            assert_eq!(models.detection.canonicalize().unwrap(), models_dir.join(DETECTION_MODEL).canonicalize().unwrap(), "{name}");
+            assert_eq!(models.dir.canonicalize().unwrap(), models_dir.canonicalize().unwrap(), "{name}");
         }
         let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The message tells end users what to do; release builds have no cargo.
-    #[test]
-    fn the_alphabet_is_the_trained_one() {
-        let chars: Vec<char> = ALPHABET.chars().collect();
-        assert_eq!(chars.len(), 96);
-        // The euro sign follows the ASCII punctuation (class 44; 0 is the CTC blank), not a second E.
-        assert_eq!(chars.iter().position(|&c| c == '€'), Some(43));
-        assert_eq!(chars.iter().filter(|&&c| c == 'E').count(), 1);
-    }
-
     #[test]
     fn missing_models_message_is_for_end_users() {
         let message = OcrError::NoModels.to_string();
@@ -354,11 +371,16 @@ mod tests {
     /// End to end on rendered text, when the models are installed (`cargo xtask models`).
     #[test]
     fn reads_rendered_text() {
-        let Some(models) = Models::find() else {
+        let Some(models) = Models::find(Script::Latin) else {
             eprintln!("skipped: OCR models not installed");
             return;
         };
-        let ocr = Ocr::load(&models).unwrap();
+        let ocr = Ocr::load(&models, "en").unwrap();
+        for l in LANGUAGES {
+            let ocr = Ocr::find(l.code).unwrap();
+            assert!(l.letters_known_to(&ocr.reader), "{}: the model lacks some of its letters", l.name);
+        }
+        assert!(matches!(Ocr::load(&models, "xx"), Err(OcrError::Language(_))));
         let (w, h, px) = test_image::hello();
         let lines = ocr.recognize(&px, w, h).unwrap();
         let text: Vec<String> = lines.iter().map(Line::text).collect();

@@ -65,6 +65,9 @@ pub struct Metrics {
     /// limit): how the font's codes split into characters is then a guess, and a caller that must
     /// know which text a string holds (redaction) refuses to rely on it.
     pub codespaces_dropped: bool,
+    /// The font of an invisible text layer ([`crate::invisible`]): its text can be read, but it has
+    /// no shapes to write new text with.
+    blank: bool,
 }
 
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
@@ -548,11 +551,13 @@ impl Metrics {
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             codespaces_dropped: false,
+            blank: false,
         }
     }
 
     pub fn from_dict(doc: &Document, font: &Dict) -> Self {
         let mut m = Self::read_metrics(doc, font);
+        m.blank = font.get(crate::invisible::MARK).is_some();
         let base = font
             .name(b"BaseFont")
             .map(|name| String::from_utf8_lossy(name).into_owned())
@@ -761,6 +766,9 @@ impl Metrics {
 
     /// Whether the font has a glyph for `code` (subset fonts lack the glyphs they don't use).
     fn has_glyph(&self, code: u32) -> bool {
+        if self.blank {
+            return false;
+        }
         if self.composite {
             let cid = self.cid(code);
             return self.cid_widths.contains_key(&cid) || self.cid_ranges.iter().any(|(a, b, _)| cid >= *a && cid <= *b) || !self.subset;

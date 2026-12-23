@@ -29,12 +29,19 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(2);
     h.get_by_label("Document language");
     h.get_by_label("Output");
+    // The document's language starts as the interface's.
+    assert_eq!(h.state().ocr_draft.settings().language, "en");
+    h.state_mut().set_option("language", "pt-br").unwrap();
+    h.run_steps(1);
+    assert_eq!(h.state().ocr_draft.settings().language, "pt");
+    h.state_mut().set_option("language", "en").unwrap();
+    h.run_steps(1);
     // Turned pages are rotated upright unless the box is cleared.
     assert!(h.state().ocr_draft.settings().rotate_pages);
     h.get_by_label("Rotate sideways and upside-down pages upright").click();
     h.run_steps(2);
     assert!(!h.state().ocr_draft.settings().rotate_pages);
-    if !cleonpdf_engine::ocr::available() {
+    if !cleonpdf_engine::ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -50,7 +57,7 @@ fn recognize_text_dialog_adds_searchable_text() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
-    if !cleonpdf_engine::ocr::available() {
+    if !cleonpdf_engine::ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -101,7 +108,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     h.get_by_label("Also recognize pages that already have text").click();
     h.run_steps(2);
     assert!(!h.state().ocr_draft.settings().skip_text_pages);
-    if !cleonpdf_engine::ocr::available() {
+    if !cleonpdf_engine::ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }

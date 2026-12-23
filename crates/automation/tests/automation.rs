@@ -4359,7 +4359,10 @@ fn ocr_tools_make_a_scan_searchable() {
     let dir = workdir("ocr");
     let mut a = auto(&dir);
     let status = ok(&mut a, "ocr_status", json!({}));
-    assert_eq!(status["languages"][0]["code"], "en");
+    let languages = status["languages"].as_array().unwrap();
+    for (code, name) in [("en", "English"), ("it", "Italiano"), ("nl", "Nederlands")] {
+        assert!(languages.iter().any(|l| l["code"] == code && l["name"] == name && l["available"] == status["available"]), "{status}");
+    }
     if status["available"] != true {
         eprintln!("skipped: OCR models not installed");
         return;
@@ -4465,7 +4468,9 @@ fn ocr_recognize_turns_a_sideways_scan_upright() {
         assert!(as_is["pages"][0].get("turned_degrees").is_none(), "{as_is}");
         let garbled = as_is["pages"][0]["text"].as_str().unwrap_or_default().to_lowercase();
         assert!(!garbled.contains("cabinets") && !garbled.contains("holloway"), "{degrees}: {as_is}");
-        ok(&mut a, "edit_undo", json!({ "doc": scan }));
+        if as_is["words"] != 0 {
+            ok(&mut a, "edit_undo", json!({ "doc": scan }));
+        }
 
         let r = ok(&mut a, "ocr_recognize", json!({ "doc": scan }));
         let page = &r["pages"][0];

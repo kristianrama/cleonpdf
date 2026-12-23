@@ -2705,7 +2705,7 @@ fn backgrounds_and_watermarks_from_files() {
 /// `cargo xtask models`; skipped without them).
 #[test]
 fn recognize_text_reads_the_euro_sign() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -2717,13 +2717,12 @@ fn recognize_text_reads_the_euro_sign() {
     let id = s.open("scan.pdf", None, scan, None).unwrap();
     s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
     let text = page_texts(&s, id)[0].clone();
-    // The model was trained with € where the ocrs crate's alphabet has a second E.
     assert!(text.contains("€250"), "{text}");
 }
 
 #[test]
 fn recognize_text_makes_a_scanned_page_searchable() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -2759,7 +2758,7 @@ fn recognize_text_makes_a_scanned_page_searchable() {
 /// with `skip_text_pages: false` the picture is read and the page's own text is not added again.
 #[test]
 fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -2882,7 +2881,7 @@ fn the_turn_of_a_scan_is_found_from_its_letters() {
 /// run along the turned lines.
 #[test]
 fn recognize_text_turns_a_sideways_scan_upright() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -2920,7 +2919,7 @@ fn recognize_text_turns_a_sideways_scan_upright() {
 /// undo step as its words; `rotate_pages: false` leaves it as it was.
 #[test]
 fn recognize_text_shows_a_sideways_scan_upright() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -2966,7 +2965,7 @@ fn recognize_text_shows_a_sideways_scan_upright() {
 /// but not rotated.
 #[test]
 fn recognize_text_does_not_rotate_a_page_that_has_text() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -2979,6 +2978,125 @@ fn recognize_text_does_not_rotate_a_page_that_has_text() {
     assert_eq!((found[0].turned, found[0].rotate), (Some(180), None));
     assert!(!found[0].words.is_empty());
     assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 0);
+}
+
+/// A page with `text` set in Inter (assets/fonts), which has the letters of every language written in
+/// the Latin alphabet, unlike the standard fonts.
+fn page_in_inter(text: &str) -> Arc<Vec<u8>> {
+    use cleonpdf_cos::{Dict, Object, Stream};
+    let empty = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\ntrailer\n<< /Size 4 /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = cleonpdf_cos::Document::open(Arc::new(empty.to_vec())).unwrap();
+    let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf")).unwrap();
+    let mut fonts = Dict::new();
+    let name = cleonpdf_fonts::embedding::embed(&mut doc, &mut fonts, &font, "Inter").unwrap();
+    let dict = doc.resolve(fonts.get(name.as_bytes()).unwrap()).as_dict().cloned().unwrap();
+    let metrics = cleonpdf_fonts::pdf::Metrics::from_dict(&doc, &dict);
+    let mut content = format!("BT /{name} 12 Tf 18 TL 60 760 Td\n").into_bytes();
+    for line in text.lines() {
+        let codes: String = metrics.encode(line).unwrap().iter().map(|b| format!("{b:02X}")).collect();
+        content.extend_from_slice(format!("<{codes}> Tj T*\n").as_bytes());
+    }
+    content.extend_from_slice(b"ET");
+    let content = doc.add(Object::Stream(Stream::flate(Dict::new(), &content)));
+    let page = cleonpdf_model::pages(&doc)[0].obj;
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page, |d| {
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+        d.set(b"Contents".to_vec(), Object::Ref(content));
+    })
+    .unwrap();
+    Arc::new(cleonpdf_cos::write_full(&doc, &Default::default()).unwrap())
+}
+
+/// A scan at 200 dpi of the first page of `pdf`.
+fn scan_of(s: &mut Session, pdf: Arc<Vec<u8>>) -> DocId {
+    let id = s.open("text.pdf", None, pdf, None).unwrap();
+    let png = export::Exporter::new(s.get(id).unwrap()).png(0, 200.0).unwrap();
+    let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
+    s.open("scan.pdf", None, scan, None).unwrap()
+}
+
+/// Accented letters are read, in the text of the page too, also those standard Helvetica can't hold.
+#[test]
+fn recognize_text_reads_accented_letters() {
+    if !ocr::available("it") {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let cases = [
+        ("it", "Perché la città è così bella?\nGià ieri c'era più gente al caffè.", "perché città così già più caffè"),
+        ("de", "Größe und Maße müssen für die Straße\nnoch geprüft werden, sagte Müller.", "größe maße müssen für straße geprüft müller"),
+        (
+            "pl",
+            "Zażółć gęślą jaźń. Łódź leży nad rzeką,\na Święty Mikołaj przyjdzie później.",
+            "zażółć gęślą jaźń łódź leży rzeką święty mikołaj później",
+        ),
+        ("cs", "Příliš žluťoučký kůň stojí u řeky\na děti šly včera do školy.", "příliš kůň stojí řeky děti šly včera školy"),
+        ("tr", "Öğrenciler şiir okudu, çünkü ağaçların\naltında gölge vardı.", "öğrenciler şiir çünkü ağaçların gölge vardı"),
+        ("ro", "Mâine vor veni mulți oaspeți la țară,\ncând câmpia tace și vântul bate.", "mâine mulți oaspeți țară când câmpia și vântul"),
+    ];
+    for (language, text, words) in cases {
+        let id = scan_of(&mut s, page_in_inter(text));
+        let found = s.recognize_text(id, &[], ocr::OcrSettings { language: language.into(), ..Default::default() }).unwrap();
+        assert_eq!(found[0].turned, None, "{language}");
+        let read = page_texts(&s, id)[0].to_lowercase();
+        for w in words.split(' ') {
+            assert!(read.contains(w), "{language}: {w}: {read}");
+        }
+        assert_eq!(found[0].text().split_whitespace().count(), text.split_whitespace().count(), "{language}: {}", found[0].text());
+        // The text goes with the file.
+        let saved = s.save_bytes(id).unwrap();
+        let id = s.open("saved.pdf", None, saved, None).unwrap();
+        assert_eq!(page_texts(&s, id)[0].to_lowercase(), read, "{language}");
+    }
+    let unknown = ocr::OcrSettings { language: "xx".into(), ..Default::default() };
+    let id = tilted_scan(&mut s, 0.0);
+    assert!(s.recognize_text(id, &[], unknown).unwrap_err().contains("xx"));
+}
+
+/// The text layer holds any character, reads back in place, and a second one on the page doesn't
+/// disturb the first.
+#[test]
+fn a_text_layer_holds_words_helvetica_cannot() {
+    let (mut s, id) = session_with(1);
+    let word = |text: &str, y: f64| ocr::PlacedWord { text: text.into(), origin: [50.0, y], across: [60.0, 0.0], up: [0.0, 12.0] };
+    s.apply(id, Edit::AddOcrText { page: 0, words: vec![word("Łódź", 200.0), word("città", 170.0)] }).unwrap();
+    s.apply(id, Edit::AddOcrText { page: 0, words: vec![word("žluťoučký", 140.0)] }).unwrap();
+    let text = page_texts(&s, id)[0].clone();
+    for w in ["Łódź", "città", "žluťoučký"] {
+        assert!(text.contains(w), "{w}: {text}");
+    }
+    let mut r = cleonpdf_render::PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default());
+    let page = r.render(RenderRequestFor::text(0)).text.unwrap();
+    let h = s.get(id).unwrap().info.pages[0].height;
+    let on_line: Vec<_> = page.glyphs.iter().filter(|g| (h - g.rect[3] - 200.0).abs() < 8.0 && !g.text.trim().is_empty()).collect();
+    assert_eq!(on_line.iter().map(|g| g.text.as_str()).collect::<String>(), "Łódź");
+    let (l, r) = on_line.iter().fold((f32::MAX, f32::MIN), |a, g| (a.0.min(g.rect[0]), a.1.max(g.rect[2])));
+    assert!((l - 50.0).abs() < 1.0 && (r - 110.0).abs() < 1.0, "the letters fill the word's box: {l} {r}");
+    s.undo(id).unwrap();
+    assert!(page_texts(&s, id)[0].contains("Łódź") && !page_texts(&s, id)[0].contains("žluťoučký"));
+}
+
+/// The invisible font has no shapes: a word rewritten on a scan must not be written in it, or it
+/// would vanish.
+#[test]
+fn rewriting_an_accented_ocr_word_shows_the_new_text() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = scan_of(&mut s, page_in_inter("Zamek"));
+    let h = s.get(id).unwrap().info.pages[0].height as f64;
+    let words = vec![ocr::PlacedWord { text: "Łódź".into(), origin: [60.0, h - 400.0], across: [80.0, 0.0], up: [0.0, 24.0] }];
+    s.apply(id, Edit::AddOcrText { page: 0, words }).unwrap();
+    let dark = |s: &Session| {
+        let mut r = cleonpdf_render::PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default());
+        let shot = r.render(cleonpdf_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        shot.rgba.chunks_exact(4).filter(|p| p[0] < 128).count()
+    };
+    let before = dark(&s);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "dd".into(), style: Default::default() }).unwrap();
+    assert!(page_texts(&s, id)[0].contains("dd"));
+    assert!(dark(&s) > before + 20, "{before} → {}: the new word is drawn", dark(&s));
 }
 
 fn found_turned(from: u16, to: u16) -> ocr::OcrPage {
@@ -3027,7 +3145,7 @@ fn recognition_asks_for_no_rotation_where_page_changes_are_not_allowed() {
 /// nothing like its words.
 #[test]
 fn recognize_text_reads_a_sideways_scan_as_it_is_when_asked() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -3044,7 +3162,7 @@ fn recognize_text_reads_a_sideways_scan_as_it_is_when_asked() {
 /// selecting them follows the scanned lines.
 #[test]
 fn recognize_text_straightens_a_tilted_scan() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -3077,7 +3195,7 @@ fn recognize_text_straightens_a_tilted_scan() {
 /// Straightening can be switched off: the page is read as it is and its words stay upright.
 #[test]
 fn recognize_text_reads_a_tilted_scan_as_it_is_when_asked() {
-    if !ocr::available() {
+    if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
