@@ -162,7 +162,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Bulgarian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
-sha256 = "311070c026cac6bfc6add3d0cf751767523ef84cfc28ee278c9f4e5972f15c5f"
+sha256 = "6949685533c289836bfe2ffd7c4bab4cc11d69fa7e711a610e70e9ca3667abe8"
 
 [[asset]]
 path = "crates/ui-egui/src/i18n/kk.tsv"
