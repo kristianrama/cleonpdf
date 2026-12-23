@@ -127,7 +127,46 @@ pub struct OcrJob {
     pub settings: OcrSettings,
 }
 
+/// What was read in an image, and how the copy it was read from was turned and straightened.
+struct ReadImage {
+    lines: Vec<cleonpdf_ocr::Line>,
+    turn: Option<Turn>,
+    deskew: Option<Deskew>,
+}
+
 impl OcrJob {
+    /// Read a page image. One scanned sideways or upside down is read from an upright copy, and one
+    /// scanned at a slant from a level copy of that.
+    fn read(&self, ocr: &Ocr, pixels: &[u8], width: u32, height: u32) -> Result<ReadImage, OcrError> {
+        let mut turn = if self.settings.auto_rotate { Turn::sideways(pixels, width, height) } else { None };
+        let mut check = self.settings.auto_rotate;
+        let (page_width, page_height) = (width, height);
+        loop {
+            let upright = turn.and_then(|t| Some((t, t.upright(pixels)?)));
+            let (pixels, (width, height)) = upright.as_ref().map_or((pixels, (width, height)), |(t, grey)| (grey.as_slice(), t.size()));
+            let deskew = if self.settings.deskew { Deskew::detect(pixels, width, height) } else { None };
+            let straight = deskew.and_then(|d| Some((d, d.straighten(pixels)?)));
+            let (pixels, (width, height)) = straight.as_ref().map_or((pixels, (width, height)), |(d, grey)| (grey.as_slice(), d.size()));
+            let found = ocr.find_lines(pixels, width, height)?;
+            // Once, a few of the lines are read to see which way up they are.
+            if std::mem::take(&mut check) {
+                match ocr.upside_down(&found)? {
+                    Some(true) => {
+                        turn = Turn::reversed(turn, page_width, page_height);
+                        continue;
+                    }
+                    // Lines along the page that can't be read either way are no text turned sideways.
+                    None if turn.is_some() => {
+                        turn = None;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(ReadImage { lines: ocr.read(&found)?, turn: upright.map(|(t, _)| t), deskew: straight.map(|(d, _)| d) });
+        }
+    }
+
     /// Read the pages. `progress(done, total)` is called before each page; returning `false`
     /// stops (the pages read so far are returned).
     pub fn run(self, ocr: &Ocr, mut progress: impl FnMut(usize, usize) -> bool) -> Vec<OcrPage> {
@@ -168,29 +207,13 @@ impl OcrJob {
                 out.push(skip(&e));
                 continue;
             }
-            // A page scanned sideways or upside down is read from an upright copy, and one scanned
-            // at a slant from a level copy of that; the words found are mapped back onto the page
-            // image.
-            let turn = if self.settings.auto_rotate { Turn::detect(&shot.rgba, shot.width, shot.height) } else { None };
-            let upright = turn.and_then(|t| Some((t, t.upright(&shot.rgba)?)));
-            let (pixels, width, height) = match &upright {
-                Some((t, grey)) => (grey.as_slice(), t.size().0, t.size().1),
-                None => (&shot.rgba[..], shot.width, shot.height),
-            };
-            let deskew = if self.settings.deskew { Deskew::detect(pixels, width, height) } else { None };
-            let straight = deskew.and_then(|d| Some((d, d.straighten(pixels)?)));
-            let read = match &straight {
-                Some((d, grey)) => ocr.recognize(grey, d.size().0, d.size().1),
-                None => ocr.recognize(pixels, width, height),
-            };
-            let lines = match read {
-                Ok(l) => l,
+            let ReadImage { lines, turn, deskew } = match self.read(ocr, &shot.rgba, shot.width, shot.height) {
+                Ok(read) => read,
                 Err(e) => {
                     out.push(skip(&e.to_string()));
                     continue;
                 }
             };
-            let (deskew, turn) = (straight.map(|(d, _)| d), upright.map(|(t, _)| t));
             let to_image = |x: f32, y: f32| {
                 let [x, y] = deskew.map_or([x, y], |d| d.to_source(x, y));
                 turn.map_or([x, y], |t| t.to_source(x, y))

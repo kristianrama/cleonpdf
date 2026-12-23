@@ -3102,6 +3102,32 @@ kind = "model"
 usage = "Scan & OCR: the characters ppocrv6-small-rec.onnx reads (cargo xtask models)"
 sha256 = "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"
 
+[[fetched]]
+file = "cyrillic-ppocrv5-mobile-rec.onnx"
+url = "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx/resolve/2cef88145434beb8afa9dd82d77d799eb1ad7b29/inference.onnx"
+title = "PP-OCRv5 mobile text recognition model for the Cyrillic alphabet"
+author = "PaddlePaddle (the PaddleOCR authors)"
+source = "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx at commit 2cef88145434beb8afa9dd82d77d799eb1ad7b29, the PaddleOCR project's own ONNX release (repository tagged apache-2.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
+licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+kind = "model"
+usage = "Scan & OCR: reads lines of text in the Cyrillic alphabet (cargo xtask models)"
+sha256 = "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5"
+
+[[fetched]]
+file = "cyrillic-ppocrv5-mobile-rec.yml"
+url = "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx/resolve/2cef88145434beb8afa9dd82d77d799eb1ad7b29/inference.yml"
+title = "PP-OCRv5 mobile text recognition model for the Cyrillic alphabet: configuration with its list of characters"
+author = "PaddlePaddle (the PaddleOCR authors)"
+source = "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx at commit 2cef88145434beb8afa9dd82d77d799eb1ad7b29, the PaddleOCR project's own ONNX release (repository tagged apache-2.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
+licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+kind = "model"
+usage = "Scan & OCR: the characters cyrillic-ppocrv5-mobile-rec.onnx reads (cargo xtask models)"
+sha256 = "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501"
+
 [[build_input]]
 name = "craft-fonts"
 option = "CRAFT_FONTS_DIR"
