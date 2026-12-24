@@ -14,11 +14,17 @@ pub struct LineBox {
     pub center: [f32; 2],
     /// The length along the text and the height across it.
     pub size: [f32; 2],
-    /// The direction of the text, in radians (positive: it runs down to the right).
+    /// The direction of the text, in radians (positive: it runs down to the right; around a
+    /// quarter turn it is a column, running down).
     pub angle: f32,
 }
 
 impl LineBox {
+    /// Whether the text runs down the image rather than across it.
+    pub fn is_column(&self) -> bool {
+        self.angle > std::f32::consts::FRAC_PI_4
+    }
+
     /// The image point at `along` (from the box's left end) and `down` (from its top).
     pub fn at(&self, along: f32, down: f32) -> [f32; 2] {
         let (sin, cos) = self.angle.sin_cos();
@@ -105,12 +111,16 @@ fn fit(group: &[usize], width: usize, grow: f32) -> Option<LineBox> {
     let (sx, sy) = points().fold((0.0, 0.0), |a, [x, y]| (a.0 + x, a.1 + y));
     let (mx, my) = (sx / n, sy / n);
     let (xx, yy, xy) = points().fold((0.0, 0.0, 0.0), |a, [x, y]| (a.0 + (x - mx).powi(2), a.1 + (y - my).powi(2), a.2 + (x - mx) * (y - my)));
-    // The main axis of the pixels. A group that is not clearly longer than high (a single letter)
-    // has no direction of its own: it is taken as level, and so is one steeper than 45°.
+    // The main axis of the pixels. A group that is not clearly longer than wide (a single letter)
+    // has no direction of its own: it is taken as level. One steeper than 45° is a column.
     let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
     let spread = ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt();
     let long = xx + yy > 0.0 && spread / (xx + yy) > 0.9;
-    let angle = if long && angle.abs() <= std::f64::consts::FRAC_PI_4 { angle } else { 0.0 };
+    let angle = match angle {
+        _ if !long => 0.0,
+        a if a < -std::f64::consts::FRAC_PI_4 => a + std::f64::consts::PI,
+        a => a,
+    };
     let (sin, cos) = angle.sin_cos();
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for [x, y] in points() {
@@ -134,10 +144,36 @@ const PROSE: f32 = 8.0;
 /// How deep a page is cut into blocks.
 const MAX_DEPTH: usize = 32;
 
+/// Whether most of the text in `boxes` runs down the image.
+pub fn in_columns(boxes: &[LineBox]) -> bool {
+    let length = |column: bool| boxes.iter().filter(|b| b.is_column() == column).map(|b| b.size[0]).sum::<f32>();
+    length(true) > length(false)
+}
+
+/// On a page written in columns, boxes that are higher than wide are columns too, though too short to
+/// show it by themselves.
+pub fn stand_up(boxes: &mut [LineBox]) {
+    if !in_columns(boxes) {
+        return;
+    }
+    for b in boxes.iter_mut().filter(|b| !b.is_column() && b.size[1] > b.size[0] * 1.4) {
+        *b = LineBox { size: [b.size[1], b.size[0]], angle: std::f32::consts::FRAC_PI_2, ..*b };
+    }
+}
+
 /// The order `boxes` are read in, as indices: from top to bottom and left to right, one column of
-/// prose after the other.
+/// prose after the other; when most run down the page, from right to left.
 pub fn reading_order(boxes: &[LineBox]) -> Vec<usize> {
-    let bounds: Vec<(usize, [f32; 4])> = boxes.iter().enumerate().map(|(i, b)| (i, b.bounds(0.0, 0.0, b.size[0], b.size[1]))).collect();
+    let columns = in_columns(boxes);
+    let bounds: Vec<(usize, [f32; 4])> = boxes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let [l, t, r, d] = b.bounds(0.0, 0.0, b.size[0], b.size[1]);
+            // Turned a quarter back, columns from right to left are lines from top to bottom.
+            (i, if columns { [t, -r, d, -l] } else { [l, t, r, d] })
+        })
+        .collect();
     let mut out = Vec::with_capacity(boxes.len());
     order(bounds, MAX_DEPTH, &mut out);
     out
@@ -266,6 +302,34 @@ mod tests {
         assert!(find(&[f32::NAN; 400], 20, 20, TH).is_empty());
         // A page that is one blob is one box, not a crash.
         assert_eq!(find(&[1.0; 10_000], 100, 100, TH).len(), 1);
+    }
+
+    fn column(x: f32, y: f32, h: f32) -> LineBox {
+        LineBox { center: [x, y + h / 2.0], size: [h, 20.0], angle: std::f32::consts::FRAC_PI_2 }
+    }
+
+    /// Columns running down the page are found, however short on such a page, and read from right
+    /// to left, one block below the other.
+    #[test]
+    fn a_page_in_columns_is_read_from_right_to_left() {
+        let m = map(300, 400, &[([60.0, 150.0], [10.0, 200.0], 0.0), ([100.0, 150.0], [10.0, 200.0], 3.0), ([140.0, 62.0], [10.0, 24.0], 0.0)]);
+        let mut found = find(&m, 300, 400, TH);
+        assert_eq!(found.iter().filter(|b| b.is_column()).count(), 2, "{found:?}");
+        stand_up(&mut found);
+        assert!(found.iter().all(LineBox::is_column), "{found:?}");
+        let order: Vec<f32> = reading_order(&found).iter().map(|i| found[*i].center[0].round()).collect();
+        assert_eq!(order, [140.0, 100.0, 60.0]);
+        // The text runs down, its tops to the right.
+        let b = found[0];
+        assert!(b.at(0.0, 0.0)[1] < b.at(b.size[0], 0.0)[1] && b.at(0.0, 0.0)[0] > b.at(0.0, b.size[1])[0]);
+        // Two blocks of three columns, one above the other.
+        let blocks: Vec<LineBox> =
+            [(100.0, 300.0), (160.0, 20.0), (160.0, 300.0), (100.0, 20.0), (130.0, 300.0), (130.0, 20.0)].map(|(x, y)| column(x, y, 200.0)).to_vec();
+        assert_eq!(reading_order(&blocks), [1, 5, 3, 2, 4, 0]);
+        // On a page of lines a tall box stays as it is.
+        let mut page = vec![at(0.0, 0.0, 300.0), LineBox { center: [50.0, 80.0], size: [20.0, 60.0], angle: 0.0 }];
+        stand_up(&mut page);
+        assert!(!page[1].is_column());
     }
 
     fn at(x: f32, y: f32, w: f32) -> LineBox {

@@ -96,6 +96,8 @@ impl Models {
 pub struct Word {
     pub text: String,
     pub rect: [f32; 4],
+    /// It is written from top to bottom.
+    pub down: bool,
 }
 
 /// A recognised line of words, in reading order.
@@ -137,7 +139,7 @@ impl Ocr {
 
     /// The same models for another language, if they read it.
     pub fn with_language(&self, language: &str) -> Option<Ocr> {
-        let language = Language::find(language).filter(|l| l.script == self.language.script)?;
+        let language = Language::find(language).filter(|l| l.script.files() == self.language.script.files())?;
         Some(Ocr { finder: self.finder.clone(), reader: self.reader.clone(), language })
     }
 
@@ -150,9 +152,14 @@ impl Ocr {
         self.finder.find(pixels, width, height)
     }
 
-    /// Whether the lines found stand on their heads; `None` when that can't be told.
-    pub fn upside_down(&self, found: &reader::Found) -> Result<Option<bool>, OcrError> {
-        self.reader.upside_down(found)
+    /// How far the text of the image is turned, in clockwise quarter turns (0 to 3), told from which
+    /// way its lines run and by reading a few of them. `None` when that can't be told. A page written
+    /// in columns from top to bottom is not turned.
+    pub fn turn(&self, found: &reader::Found) -> Result<Option<u8>, OcrError> {
+        let Some(upside_down) = self.reader.upside_down(found)? else { return Ok(None) };
+        let down = lines::in_columns(&found.boxes);
+        let written = down && self.language.script.has_columns() && self.reader.is_written_down(found, upside_down)?;
+        Ok(Some(u8::from(down && !written) + if upside_down { 2 } else { 0 }))
     }
 
     /// Read the lines found.
@@ -182,9 +189,9 @@ impl PlacedWord {
     /// user space.
     pub fn place(word: &Word, to_user: impl Fn(f32, f32) -> [f64; 2]) -> PlacedWord {
         let [l, t, r, b] = word.rect;
-        let o = to_user(l, b);
-        let br = to_user(r, b);
-        let tl = to_user(l, t);
+        // The start and end of the word's foot, and the start of its head. A word written down the
+        // page lies on its side, its foot to the left.
+        let (o, br, tl) = if word.down { (to_user(l, t), to_user(l, b), to_user(r, t)) } else { (to_user(l, b), to_user(r, b), to_user(l, t)) };
         PlacedWord { text: word.text.clone(), origin: o, across: [br[0] - o[0], br[1] - o[1]], up: [tl[0] - o[0], tl[1] - o[1]] }
     }
 }
@@ -196,12 +203,21 @@ const DESCENT: f64 = 0.21;
 const CAP_HEIGHT: f64 = 0.718;
 const X_HEIGHT: f64 = 0.523;
 
+/// How far the ink of an ideograph reaches above and below the baseline (em fractions).
+const SQUARE_TOP: f64 = 0.84;
+const SQUARE_BOTTOM: f64 = -0.08;
+
 /// How far `text`'s ink reaches above and below the baseline, in em fractions: a word box is
 /// tight around the ink, so "DT" spans the cap height only, "sun" the x-height, and "gap" reaches
 /// down to the descender. Text without letters or digits keeps the full ascender-descender span.
 fn ink_extent(text: &str) -> (f64, f64) {
     if !text.chars().any(char::is_alphanumeric) {
         return (BOX_EM - DESCENT, -DESCENT);
+    }
+    // Ideographs, kana and Hangul fill most of their square.
+    let square = |c: char| cleonpdf_fonts::kinsoku::wide(c) || ('\u{AC00}'..='\u{D7A3}').contains(&c);
+    if text.chars().any(square) {
+        return (SQUARE_TOP, SQUARE_BOTTOM);
     }
     // Of the small Cyrillic letters most are as high as an x; accented letters are all tall.
     let small = |c: char| matches!(c, 'а'..='я' | 'ѐ'..='џ') && !"бёйђѓіїјћќѐѝўф".contains(c) || "ґғқңөұүәҳ".contains(c);
@@ -283,7 +299,7 @@ mod tests {
     fn places_words_through_the_mapping() {
         // 2 pixels per point, page 612 × 792, y flipped.
         let to_user = |x: f32, y: f32| [x as f64 / 2.0, 792.0 - y as f64 / 2.0];
-        let w = PlacedWord::place(&Word { text: "Hello".into(), rect: [100.0, 200.0, 300.0, 240.0] }, to_user);
+        let w = PlacedWord::place(&Word { text: "Hello".into(), rect: [100.0, 200.0, 300.0, 240.0], down: false }, to_user);
         assert_eq!(w.origin, [50.0, 672.0]);
         assert_eq!(w.across, [100.0, 0.0]);
         assert_eq!(w.up, [0.0, 20.0]);
@@ -335,6 +351,7 @@ mod tests {
         assert_eq!(ink_extent("супа"), (X_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("Дом"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("è"), (CAP_HEIGHT, 0.0));
+        assert_eq!(ink_extent("3月"), (SQUARE_TOP, SQUARE_BOTTOM));
         assert_eq!(ink_extent("--"), (BOX_EM - DESCENT, -DESCENT));
         let w = PlacedWord { text: "gap".into(), origin: [0.0, 100.0], across: [20.0, 0.0], up: [0.0, 7.3] };
         let s = String::from_utf8(text_layer(&[w], "F").content).unwrap();
@@ -342,11 +359,19 @@ mod tests {
         assert!(s.contains(&format!(" 0 0 {} 0 {} Tm (gap) Tj", num(em), num(100.0 + em * DESCENT))), "{s}");
     }
 
+    /// A column's word runs down the page, over its whole box.
+    #[test]
+    fn a_word_written_down_runs_down_the_page() {
+        let to_user = |x: f32, y: f32| [x as f64, 800.0 - y as f64];
+        let w = PlacedWord::place(&Word { text: "縦書き".into(), rect: [100.0, 200.0, 120.0, 260.0], down: true }, to_user);
+        assert_eq!((w.origin, w.across, w.up), ([100.0, 600.0], [0.0, -60.0], [20.0, 0.0]));
+    }
+
     #[test]
     fn rotated_pages_keep_the_reading_direction() {
         // A page turned 90°: image x runs up the page.
         let to_user = |x: f32, y: f32| [y as f64, x as f64];
-        let w = PlacedWord::place(&Word { text: "Up".into(), rect: [0.0, 0.0, 50.0, 10.0] }, to_user);
+        let w = PlacedWord::place(&Word { text: "Up".into(), rect: [0.0, 0.0, 50.0, 10.0], down: false }, to_user);
         assert_eq!(w.across, [0.0, 50.0]);
         assert_eq!(w.up, [-10.0, 0.0]);
     }
@@ -408,6 +433,28 @@ mod tests {
         assert!(text.iter().any(|t| t.contains("HELL") && t.contains("WOR")), "{text:?}");
         let word = lines.iter().flat_map(|l| &l.words).find(|w| w.text.contains("HELL")).unwrap();
         assert!(word.rect[0] >= 10.0 && word.rect[0] < 60.0, "{word:?}");
+    }
+
+    /// Images of extreme shapes, blank, black or noisy, are read without a crash, and bytes that don't
+    /// fit the size are refused.
+    #[test]
+    fn odd_images_are_read_without_a_crash() {
+        let Some(models) = Models::find(Script::Japanese) else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models, "ja").unwrap();
+        for (w, h) in [(1u32, 1u32), (1, 4000), (4000, 1), (31, 33), (300, 200)] {
+            let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8;
+            for fill in [|_: u32| 255u8, |_| 0, |i| if i % 7 < 3 { 0 } else { 255 }, noise] {
+                let px: Vec<u8> = (0..w * h).map(fill).collect();
+                let found = ocr.find_lines(&px, w, h).unwrap();
+                ocr.turn(&found).unwrap();
+                ocr.read(&found).unwrap();
+            }
+        }
+        assert!(matches!(ocr.recognize(&[0; 5], 2, 2), Err(OcrError::EmptyImage)));
+        assert!(matches!(ocr.recognize(&[], 0, 0), Err(OcrError::EmptyImage)));
     }
 
     mod test_image {

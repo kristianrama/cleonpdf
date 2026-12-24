@@ -2857,21 +2857,6 @@ fn text_scan_pixels(s: &mut Session, text: &str, quarters: u8, degrees: f64) -> 
     (w, h, px)
 }
 
-/// Whether the lines of a scan of real text run along it or across is told from its pixels alone (no
-/// models needed), also at a slant.
-#[test]
-fn sideways_scans_are_told_from_their_lines() {
-    let mut s = Session::new().with_clock(|| 1_700_000_000);
-    for text in [LETTER, PANGRAMS] {
-        for quarters in 0..4u8 {
-            for degrees in [0.0, -6.0, 8.0, 14.0] {
-                let (w, h, px) = text_scan_pixels(&mut s, text, quarters, degrees);
-                assert_eq!(ocr::Turn::sideways(&px, w, h).is_some(), quarters % 2 == 1, "{quarters} quarter turns at {degrees}°");
-            }
-        }
-    }
-}
-
 /// Which way up a page is, is told by reading it, so also where the shapes of the letters say little:
 /// pangrams, capitals, figures.
 #[test]
@@ -2906,7 +2891,7 @@ fn recognize_text_turns_a_sideways_scan_upright() {
     // right to left when it is upside down, and up the page when its tops point left.
     let directions = [(1u8, [0.0, -1.0]), (2, [-1.0, 0.0]), (3, [0.0, 1.0])];
     for (quarters, direction) in directions {
-        for degrees in [0.0, 7.0] {
+        for degrees in [0.0, 7.0, -14.0] {
             let id = turned_scan(&mut s, LETTER, quarters, degrees);
             let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
             let case = format!("{quarters} quarter turns at {degrees}°");
@@ -2965,10 +2950,9 @@ fn recognize_text_shows_a_sideways_scan_upright() {
             ..Default::default()
         });
         assert!(shot.height > shot.width, "{case}: a portrait letter");
-        assert_eq!(ocr::Turn::sideways(&shot.rgba, shot.width, shot.height), None, "{case}");
         let reader = ocr::engine("en").unwrap();
         let lines = reader.find_lines(&shot.rgba, shot.width, shot.height).unwrap();
-        assert_eq!(reader.upside_down(&lines).unwrap(), Some(false), "{case}");
+        assert_eq!(reader.turn(&lines).unwrap(), Some(0), "{case}");
         assert!(page_texts(&s, id)[0].to_lowercase().contains("cabinets"), "{case}");
         // One step back takes both away.
         s.undo(id).unwrap();
@@ -2999,24 +2983,36 @@ fn recognize_text_does_not_rotate_a_page_that_has_text() {
     assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 0);
 }
 
-/// A page with `text` set in Inter (assets/fonts), which has the letters of every language written in
-/// the Latin alphabet, unlike the standard fonts.
+/// A page with `text` set in Inter (assets/fonts), which has the Latin and Cyrillic letters, unlike the
+/// standard fonts.
 fn page_in_inter(text: &str) -> Arc<Vec<u8>> {
+    let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf")).unwrap();
+    page_in(&font, text, false)
+}
+
+/// A page with `text` set in `font`: in lines, or `down` the page in columns from right to left, each
+/// character upright in its square.
+fn page_in(font: &[u8], text: &str, down: bool) -> Arc<Vec<u8>> {
     use cleonpdf_cos::{Dict, Object, Stream};
     let empty = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\ntrailer\n<< /Size 4 /Root 1 0 R >>\n%%EOF\n";
     let mut doc = cleonpdf_cos::Document::open(Arc::new(empty.to_vec())).unwrap();
-    let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf")).unwrap();
     let mut fonts = Dict::new();
-    let name = cleonpdf_fonts::embedding::embed(&mut doc, &mut fonts, &font, "Inter").unwrap();
+    let name = cleonpdf_fonts::embedding::embed(&mut doc, &mut fonts, font, "Scan").unwrap();
     let dict = doc.resolve(fonts.get(name.as_bytes()).unwrap()).as_dict().cloned().unwrap();
     let metrics = cleonpdf_fonts::pdf::Metrics::from_dict(&doc, &dict);
-    let mut content = format!("BT /{name} 12 Tf 18 TL 60 760 Td\n").into_bytes();
-    for line in text.lines() {
-        let codes: String = metrics.encode(line).unwrap().iter().map(|b| format!("{b:02X}")).collect();
-        content.extend_from_slice(format!("<{codes}> Tj T*\n").as_bytes());
+    let codes = |s: &str| metrics.encode(s).unwrap().iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let mut content = format!("BT /{name} 12 Tf\n");
+    for (i, line) in text.lines().enumerate() {
+        if down {
+            for (j, c) in line.chars().enumerate() {
+                content.push_str(&format!("1 0 0 1 {} {} Tm <{}> Tj\n", 520 - 20 * i, 760 - 13 * j, codes(&c.to_string())));
+            }
+        } else {
+            content.push_str(&format!("1 0 0 1 60 {} Tm <{}> Tj\n", 760 - 18 * i, codes(line)));
+        }
     }
-    content.extend_from_slice(b"ET");
-    let content = doc.add(Object::Stream(Stream::flate(Dict::new(), &content)));
+    content.push_str("ET");
+    let content = doc.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
     let page = cleonpdf_model::pages(&doc)[0].obj;
     let mut res = Dict::new();
     res.set(b"Font".to_vec(), Object::Dict(fonts));
@@ -3028,9 +3024,66 @@ fn page_in_inter(text: &str) -> Arc<Vec<u8>> {
     Arc::new(cleonpdf_cos::write_full(&doc, &Default::default()).unwrap())
 }
 
+/// The craft-fonts face that can show `text`, if this build has them.
+fn craft_face_for(text: &str) -> Option<&'static [u8]> {
+    let plain: String = text.split_whitespace().collect();
+    cleonpdf_fonts::CRAFT_FONTS.iter().map(|f| f.bytes).find(|b| cleonpdf_fonts::embedding::covers(b, &plain))
+}
+
+/// Japanese, Chinese and Korean are read, in lines and, but for Korean, in columns; the text of the
+/// page and of the saved file has them.
+#[test]
+fn recognize_text_reads_japanese_chinese_and_korean() {
+    let cases = [
+        ("ja", "吾輩は猫である。名前はまだ無い。\nカタログの価格は三千円です。", "吾輩は猫である 名前はまだ無い カタログの価格は三千円です"),
+        ("zh-hans", "本合同自双方签字之日起生效，\n请在三十天内付款。", "本合同自双方签字之日起生效 请在三十天内付款"),
+        ("zh-hant", "本合約自雙方簽字之日起生效，\n請於三十天內付款。", "本合約自雙方簽字之日起生效 請於三十天內付款"),
+        ("ko", "이 계약은 양측이 서명한 날부터\n효력이 발생한다.", "계약은 양측이 서명한 날부터 효력이 발생한다"),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for (language, text, words) in cases {
+        let (Some(font), true) = (craft_face_for(text), ocr::available(language)) else {
+            eprintln!("{language} skipped: no font for it (CRAFT_FONTS_DIR), or OCR models not installed");
+            continue;
+        };
+        for quarters in 0..4 {
+            let id = scan_of_turned(&mut s, page_in(font, text, false), quarters);
+            let found = s.recognize_text(id, &[], ocr::OcrSettings { language: language.into(), ..Default::default() }).unwrap();
+            assert_eq!(found[0].turned.unwrap_or(0), quarters * 90, "{language}");
+            let read = page_texts(&s, id)[0].clone();
+            words.split(' ').for_each(|w| assert!(read.contains(w), "{language}, {quarters}: {w}: {read}"));
+        }
+        if language == "ko" {
+            continue;
+        }
+        let columns: String = text.chars().filter(|c| !"，。".contains(*c)).collect();
+        for quarters in [0, 2] {
+            let id = scan_of_turned(&mut s, page_in(font, &columns, true), quarters);
+            let found = s.recognize_text(id, &[], ocr::OcrSettings { language: language.into(), ..Default::default() }).unwrap();
+            // An upright page in columns is not a page scanned sideways.
+            assert_eq!(found[0].turned.unwrap_or(0), quarters * 90, "{language} in columns: {}", found[0].text());
+            assert_eq!(found[0].text().replace(' ', ""), columns.replace('\n', ""), "{language} in columns, from the right");
+            if quarters == 0 {
+                let first = &found[0].words[0];
+                assert!(first.across[1] < -100.0 && first.across[0].abs() < 1.0, "it runs down the page: {first:?}");
+            }
+            let read: String = page_texts(&s, id)[0].split_whitespace().collect();
+            columns.lines().for_each(|c| assert!(read.contains(c), "{language}: {c}: {read}"));
+        }
+    }
+}
+
 /// A scan at 200 dpi of the first page of `pdf`.
 fn scan_of(s: &mut Session, pdf: Arc<Vec<u8>>) -> DocId {
+    scan_of_turned(s, pdf, 0)
+}
+
+/// [`scan_of`] a sheet fed `quarters` clockwise quarter turns round.
+fn scan_of_turned(s: &mut Session, pdf: Arc<Vec<u8>>, quarters: u16) -> DocId {
     let id = s.open("text.pdf", None, pdf, None).unwrap();
+    if quarters != 0 {
+        s.apply(id, Edit::RotatePages { pages: vec![0], degrees: i64::from(quarters) * 90 }).unwrap();
+    }
     let png = export::Exporter::new(s.get(id).unwrap()).png(0, 200.0).unwrap();
     let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
     s.open("scan.pdf", None, scan, None).unwrap()
@@ -3164,16 +3217,16 @@ fn recognition_asks_for_no_rotation_where_page_changes_are_not_allowed() {
     assert!(!other.ocr_job(id, &[], ocr::OcrSettings::default()).unwrap().settings.rotate_pages);
 }
 
-/// Turning upright can be switched off: a sideways page is then read as it is, and gives
+/// Turning upright can be switched off: an upside-down page is then read as it is, and gives
 /// nothing like its words.
 #[test]
-fn recognize_text_reads_a_sideways_scan_as_it_is_when_asked() {
+fn recognize_text_reads_an_upside_down_scan_as_it_is_when_asked() {
     if !ocr::available("en") {
         eprintln!("skipped: OCR models not installed");
         return;
     }
     let mut s = Session::new().with_clock(|| 1_700_000_000);
-    let id = turned_scan(&mut s, LETTER, 1, 0.0);
+    let id = turned_scan(&mut s, LETTER, 2, 0.0);
     let found = s.recognize_text(id, &[], ocr::OcrSettings { auto_rotate: false, ..Default::default() }).unwrap();
     assert_eq!(found[0].turned, None);
     let text = found[0].text().to_lowercase();
