@@ -1314,6 +1314,8 @@ key	Space	Mezerník
 	Downsample to	Převzorkovat na
 	Also recognize pages that already have text	Rozpoznat i stránky, které už obsahují text
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Rozpoznají se i obrázky na těchto stránkách; slova, která už jsou v textu stránky, se znovu nepřidají
+	Rotate sideways and upside-down pages upright	Otočit stránky ležící na boku nebo vzhůru nohama do správné polohy
+	Only the page's rotation changes; the page image is not changed	Změní se jen otočení stránky; obrázek stránky se nemění
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	Rozpoznávání textu není nainstalováno: chybí soubory jeho modelů. Přeinstalujte CleonPDF nebo nastavte CLEONPDF_MODELS na složku, ve které jsou.
 	Settings	Nastavení
 	Optional	Volitelné

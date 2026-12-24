@@ -870,6 +870,8 @@
 	Photo	Nuotrauka
 	Pick a tool in the quick bar, or type above.	Pasirinkite įrankį sparčiojoje juostoje arba įveskite paieškos tekstą aukščiau.
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Paveikslėliuose esantis tekstas taip pat atpažįstamas; puslapio tekste jau esantys žodžiai dar kartą nepridedami
+	Rotate sideways and upside-down pages upright	Pasukti gulsčius ir apverstus puslapius į teisingą padėtį
+	Only the page's rotation changes; the page image is not changed	Keičiasi tik puslapio pasukimas; puslapio vaizdas nekeičiamas
 	Pin a folder to Home	Prisegti aplanką pradžios lange
 	Pin a folder to list its newest PDFs here, such as where your scanner or a synced cloud drive saves them.	Prisekite aplanką, kad čia būtų rodomi naujausi PDF failai, pavyzdžiui, nuskaityti ar sinchronizuotoje debesijos saugykloje įrašyti dokumentai.
 	Pin a folder…	Prisegti aplanką…

@@ -520,6 +520,9 @@ impl Automation {
         if let Some(r) = a.opt_bool("auto_rotate")? {
             settings.auto_rotate = r;
         }
+        if let Some(r) = a.opt_bool("rotate_pages")? {
+            settings.rotate_pages = r;
+        }
         Ok(settings)
     }
 
@@ -548,7 +551,8 @@ impl Automation {
                     let skipped: Vec<usize> = r.pages.iter().filter(|p| p.skipped.is_some()).map(|p| p.page + 1).collect();
                     let deskewed: Vec<usize> = r.pages.iter().filter(|p| p.deskewed.is_some()).map(|p| p.page + 1).collect();
                     let turned: Vec<usize> = r.pages.iter().filter(|p| p.turned.is_some()).map(|p| p.page + 1).collect();
-                    json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped, "deskewed_pages": deskewed, "turned_pages": turned })
+                    let rotated: Vec<usize> = r.pages.iter().filter(|p| p.rotate.is_some()).map(|p| p.page + 1).collect();
+                    json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped, "deskewed_pages": deskewed, "turned_pages": turned, "rotated_pages": rotated })
                 }
                 Err(e) => json!({ "path": p, "error": e }),
             });
@@ -572,6 +576,9 @@ impl Automation {
                     }
                     if let Some(t) = p.turned {
                         page["turned_degrees"] = json!(t);
+                    }
+                    if let Some(r) = p.rotate {
+                        page["page_rotation"] = json!(r.to);
                     }
                     page
                 }

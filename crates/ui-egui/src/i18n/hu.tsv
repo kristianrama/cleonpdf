@@ -1217,6 +1217,8 @@
 	Downsample to	Feloldás csökkentése erre
 	Also recognize pages that already have text	A már szöveget tartalmazó oldalak felismerése is
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Az ezeken az oldalakon lévő képeket is felismeri; az oldal szövegében már szereplő szavakat nem adja hozzá újra
+	Rotate sideways and upside-down pages upright	Az oldalra fordult és fejjel lefelé álló oldalak álló helyzetbe forgatása
+	Only the page's rotation changes; the page image is not changed	Csak az oldal elforgatása változik; az oldal képe nem módosul
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	A szövegfelismerés nincs telepítve: hiányoznak a modellfájljai. Telepítsd újra a CleonPdfot, vagy állítsd a CLEONPDF_MODELS változót az őket tartalmazó mappára.
 	Settings	Beállítások
 	Optional	Nem kötelező

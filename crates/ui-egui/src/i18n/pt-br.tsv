@@ -892,6 +892,8 @@
 	Downsample to	Reduzir amostragem para
 	Also recognize pages that already have text	Reconhecer também as páginas que já contêm texto
 	Pictures on those pages are recognized too; words already in the page's text are not added again	As imagens dessas páginas também são reconhecidas; as palavras que já estão no texto da página não são adicionadas novamente
+	Rotate sideways and upside-down pages upright	Girar para a posição correta as páginas de lado ou de cabeça para baixo
+	Only the page's rotation changes; the page image is not changed	Somente a rotação da página muda; a imagem da página não é alterada
 	Settings	Configurações
 	Protect	Proteger
 	Advanced options	Opções avançadas

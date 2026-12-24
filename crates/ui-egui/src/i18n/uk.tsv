@@ -1246,6 +1246,8 @@
 	Downsample to	Знизити роздільну здатність до
 	Also recognize pages that already have text	Розпізнавати й сторінки, на яких уже є текст
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Зображення на цих сторінках теж розпізнаються; слова, які вже є в тексті сторінки, повторно не додаються
+	Rotate sideways and upside-down pages upright	Повертати сторінки, розміщені боком або перевернуті, у правильне положення
+	Only the page's rotation changes; the page image is not changed	Змінюється лише поворот сторінки; зображення сторінки не змінюється
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	Розпізнавання тексту не встановлено: бракує файлів моделей. Перевстановіть CleonPDF або задайте в CLEONPDF_MODELS теку, у якій вони лежать.
 	Settings	Налаштування
 	Optional	Необов’язково

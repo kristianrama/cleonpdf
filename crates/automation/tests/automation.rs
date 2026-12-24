@@ -4470,6 +4470,14 @@ fn ocr_recognize_turns_a_sideways_scan_upright() {
         let r = ok(&mut a, "ocr_recognize", json!({ "doc": scan }));
         let page = &r["pages"][0];
         assert_eq!(page["turned_degrees"], json!(degrees), "{r}");
+        // The page is rotated back, so it shows upright too, unless asked not to.
+        assert_eq!(page["page_rotation"], json!(360 - degrees), "{r}");
+        let rotation = |a: &mut Automation| ok(a, "doc_info", json!({ "doc": scan }))["pages"][0]["rotation"].clone();
+        assert_eq!(rotation(&mut a), json!(360 - degrees));
+        ok(&mut a, "edit_undo", json!({ "doc": scan }));
+        let kept = ok(&mut a, "ocr_recognize", json!({ "doc": scan, "rotate_pages": false }));
+        assert!(kept["pages"][0].get("page_rotation").is_none() && kept["pages"][0]["turned_degrees"] == json!(degrees), "{kept}");
+        assert_eq!(rotation(&mut a), json!(0));
         let read = page["text"].as_str().unwrap().to_lowercase();
         for w in ["holloway", "delivery", "cabinets", "joiners", "monday", "regards", "workshop"] {
             assert!(read.contains(w), "{degrees}: {w}: {r}");

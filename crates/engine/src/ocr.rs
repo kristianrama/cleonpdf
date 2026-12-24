@@ -30,6 +30,9 @@ pub struct OcrSettings {
     /// Turn a page scanned sideways or upside down upright before reading it ([`Turn`]), and lay
     /// its words along the turned lines. The page image is not changed.
     pub auto_rotate: bool,
+    /// Rotate a page that was read turned (see `auto_rotate`) so it also shows upright: its
+    /// `/Rotate` changes, never its image. A page with text of its own is not rotated.
+    pub rotate_pages: bool,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -53,7 +56,7 @@ fn covered(word: [f32; 4], text: &[[f32; 4]]) -> f32 {
 
 impl Default for OcrSettings {
     fn default() -> Self {
-        OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, deskew: true, auto_rotate: true }
+        OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, deskew: true, auto_rotate: true, rotate_pages: true }
     }
 }
 
@@ -72,6 +75,16 @@ pub struct OcrPage {
     /// How far the page's text was turned, clockwise in degrees (90, 180 or 270), if it was turned
     /// upright before it was read.
     pub turned: Option<u16>,
+    /// The rotation that makes the page show upright, if it is to be rotated.
+    pub rotate: Option<PageTurn>,
+}
+
+/// A page's `/Rotate` as it was when the page was read, and the one that shows its text upright
+/// (both clockwise in degrees, 0 to 270).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageTurn {
+    pub from: u16,
+    pub to: u16,
 }
 
 impl OcrPage {
@@ -122,7 +135,15 @@ impl OcrJob {
                 break;
             }
             let Some(info) = self.infos.get(page) else { continue };
-            let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), deskewed: None, turned: None };
+            let skip = |why: &str| OcrPage {
+                page,
+                words: Vec::new(),
+                already_on_page: 0,
+                skipped: Some(why.into()),
+                deskewed: None,
+                turned: None,
+                rotate: None,
+            };
             // The boxes of the page's own text (an earlier OCR layer's included), in view space.
             let existing: Vec<[f32; 4]> = r
                 .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
@@ -190,7 +211,13 @@ impl OcrJob {
             // Words the page's own text already has are not added a second time.
             let (fresh, already): (Vec<_>, Vec<_>) =
                 lines.iter().flat_map(|l| &l.words).partition(|w| covered(view_box(w.rect), &existing) < ALREADY_ON_PAGE);
-            let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect();
+            let words: Vec<PlacedWord> = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect();
+            // Reading words confirms the turn; text the page already has may run another way than
+            // the picture on it, so such a page stays as it is.
+            let rotate = turn.filter(|_| self.settings.rotate_pages && !words.is_empty() && existing.is_empty()).map(|t| {
+                let from = info.rotation % 360;
+                PageTurn { from, to: (from + 360 - t.degrees()) % 360 }
+            });
             out.push(OcrPage {
                 page,
                 words,
@@ -198,6 +225,7 @@ impl OcrJob {
                 skipped: None,
                 deskewed: deskew.map(|d| d.degrees()),
                 turned: turn.map(|t| t.degrees()),
+                rotate,
             });
         }
         progress(total, total);
@@ -207,8 +235,10 @@ impl OcrJob {
 
 impl Session {
     /// Capture what recognising `pages` (0-based; empty = all) of document `id` needs.
-    pub fn ocr_job(&self, id: DocId, pages: &[usize], settings: OcrSettings) -> Option<OcrJob> {
+    pub fn ocr_job(&self, id: DocId, pages: &[usize], mut settings: OcrSettings) -> Option<OcrJob> {
         let doc = self.get(id)?;
+        // A document may allow changes to its content but not to its pages: it still gets the text.
+        settings.rotate_pages &= doc.allows_assembly();
         let all = doc.info.pages.len();
         let pages: Vec<usize> = if pages.is_empty() { (0..all).collect() } else { pages.iter().copied().filter(|p| *p < all).collect() };
         let native = (0..all)
@@ -230,11 +260,20 @@ impl Session {
         Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings })
     }
 
-    /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
+    /// Add the words found by [`OcrJob::run`], and rotate the pages it found turned, as one
+    /// undoable step. A page rotated since it was read keeps the rotation it has now. Returns the
+    /// number of words.
     pub fn apply_ocr(&mut self, id: DocId, found: &[OcrPage]) -> Result<usize, EditError> {
-        let edits: Vec<Edit> =
+        let mut edits: Vec<Edit> =
             found.iter().filter(|p| !p.words.is_empty()).map(|p| Edit::AddOcrText { page: p.page, words: p.words.clone() }).collect();
         let words = found.iter().map(|p| p.words.len()).sum();
+        if let Some(doc) = self.get(id) {
+            let now = |page: usize| doc.info.pages.get(page).map(|i| i.rotation % 360);
+            edits.extend(found.iter().filter_map(|p| {
+                let turn = p.rotate.filter(|t| now(p.page) == Some(t.from))?;
+                Some(Edit::RotatePages { pages: vec![p.page], degrees: i64::from(turn.to) - i64::from(turn.from) })
+            }));
+        }
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Recognize text".into(), edits })?;
         }

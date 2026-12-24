@@ -1232,6 +1232,8 @@
 	Downsample to	Zmniejsz rozdzielczość do
 	Also recognize pages that already have text	Rozpoznaj także strony, które zawierają już tekst
 	Pictures on those pages are recognized too; words already in the page's text are not added again	Obrazy na tych stronach też są rozpoznawane; słowa, które już są w tekście strony, nie są dodawane ponownie
+	Rotate sideways and upside-down pages upright	Obróć strony leżące na boku i odwrócone do właściwej pozycji
+	Only the page's rotation changes; the page image is not changed	Zmienia się tylko obrót strony; obraz strony pozostaje bez zmian
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	Rozpoznawanie tekstu nie jest zainstalowane: brakuje plików modeli. Zainstaluj CleonPDF ponownie lub ustaw CLEONPDF_MODELS na folder zawierający te pliki.
 	Settings	Ustawienia
 	Optional	Opcjonalne

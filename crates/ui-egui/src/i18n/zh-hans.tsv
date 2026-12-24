@@ -954,6 +954,8 @@
 	Downsample to	降采样至
 	Also recognize pages that already have text	同时识别已有文本的页面
 	Pictures on those pages are recognized too; words already in the page's text are not added again	这些页面上的图片也会被识别；页面文本中已有的单词不会重复添加
+	Rotate sideways and upside-down pages upright	将横放和倒置的页面旋转为正向
+	Only the page's rotation changes; the page image is not changed	仅更改页面的旋转角度；页面图像不变
 	Text recognition isn't installed: its model files are missing. Reinstall CleonPDF, or set CLEONPDF_MODELS to the folder that holds them.	未安装文本识别：缺少模型文件。请重新安装 CleonPDF，或将 CLEONPDF_MODELS 设置为包含这些文件的文件夹。
 	Settings	设置
 	Protect	保护
