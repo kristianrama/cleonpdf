@@ -9,7 +9,8 @@ pub struct Language {
     /// Its name in the language itself (shown as it is in every interface language).
     pub name: &'static str,
     pub script: Script,
-    /// The letters beyond a to z it is written with, in lower case.
+    /// The letters beyond a to z it is written with, in lower case. (Latin letters are never foreign:
+    /// names and abbreviations in them turn up in every script.)
     letters: &'static str,
 }
 
@@ -17,6 +18,7 @@ pub struct Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
     Latin,
+    Cyrillic,
 }
 
 impl Script {
@@ -24,6 +26,7 @@ impl Script {
     pub fn files(self) -> (&'static str, &'static str) {
         match self {
             Script::Latin => ("ppocrv6-small-rec.onnx", "ppocrv6-small-rec.yml"),
+            Script::Cyrillic => ("cyrillic-ppocrv5-mobile-rec.onnx", "cyrillic-ppocrv5-mobile-rec.yml"),
         }
     }
 }
@@ -32,7 +35,11 @@ const fn latin(code: &'static str, name: &'static str, letters: &'static str) ->
     Language { code, name, script: Script::Latin, letters }
 }
 
-/// The languages text can be recognized in, by name. Each was measured on synthetic scans
+const fn cyrillic(code: &'static str, name: &'static str, letters: &'static str) -> Language {
+    Language { code, name, script: Script::Cyrillic, letters }
+}
+
+/// The languages text can be recognized in: by script, then by name. Each was measured on synthetic scans
 /// (docs/file-format-parity.md).
 pub const LANGUAGES: &[Language] = &[
     latin("ca", "Català", "àçéèíïóòúü"),
@@ -58,6 +65,13 @@ pub const LANGUAGES: &[Language] = &[
     latin("fi", "Suomi", "äöåšž"),
     latin("sv", "Svenska", "åäöé"),
     latin("tr", "Türkçe", "çğıöşüâîû"),
+    cyrillic("be", "Беларуская", "абвгдеёжзійклмнопрстуўфхцчшыьэюя"),
+    cyrillic("bg", "Български", "абвгдежзийклмнопрстуфхцчшщъьюяѝ"),
+    cyrillic("kk", "Қазақша", "аәбвгғдеёжзийкқлмнңоөпрстуұүфхһцчшщъыіьэюя"),
+    cyrillic("mk", "Македонски", "абвгдѓежзѕијклљмнњопрстќуфхцчџшѐѝ"),
+    cyrillic("ru", "Русский", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"),
+    cyrillic("sr", "Српски", "абвгдђежзијклљмнњопрстћуфхцчџш"),
+    cyrillic("uk", "Українська", "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"),
 ];
 
 /// How much less a letter counts that the language is not written with. Small enough to settle
@@ -124,8 +138,8 @@ mod tests {
 
     #[test]
     fn languages_are_listed_once_and_by_name() {
-        for w in LANGUAGES.windows(2) {
-            let key = |l: &Language| l.name.replace('Č', "C").to_lowercase();
+        for w in LANGUAGES.windows(2).filter(|w| w[0].script == w[1].script) {
+            let key = |l: &Language| l.name.replace('Č', "C").replace('Қ', "К").to_lowercase();
             assert!(key(&w[0]) < key(&w[1]), "{} {}", w[0].name, w[1].name);
         }
         let mut codes: Vec<_> = LANGUAGES.iter().map(|l| l.code).collect();
@@ -139,8 +153,16 @@ mod tests {
     #[test]
     fn letters_the_language_does_not_have_count_less() {
         let of = |code: &str, c: &str| Language::find(code).unwrap().weight(c);
-        for (code, own, foreign) in [("hu", "őŐűÉ", "õŌ"), ("lv", "ģĢ", "ġ"), ("ro", "țȚ", "ġ"), ("tr", "ıİğ", "ì"), ("en", "aZ", "é")]
-        {
+        for (code, own, foreign) in [
+            ("hu", "őŐűÉ", "õŌ"),
+            ("lv", "ģĢ", "ġ"),
+            ("ro", "țȚ", "ġ"),
+            ("tr", "ıİğ", "ì"),
+            ("en", "aZ", "é"),
+            ("ru", "ёЁыz", "іў"),
+            ("uk", "їҐ", "ыё"),
+            ("sr", "ђЉ", "щ"),
+        ] {
             own.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), 1.0, "{code} {c}"));
             foreign.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), FOREIGN, "{code} {c}"));
         }

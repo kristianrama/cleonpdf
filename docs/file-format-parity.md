@@ -99,9 +99,9 @@ features total).
 
 | Capability | Acrobat | CleonPDF | Fidelity |
 |---|---|---|---|
-| Searchable image (invisible text layer) | yes | yes (Tr 3 text fitted to word boxes) | good for the Latin alphabet |
+| Searchable image (invisible text layer) | yes | yes (Tr 3 text fitted to word boxes) | good for the Latin and Cyrillic alphabets |
 | Editable text and images output | yes | no | none |
-| Languages | dozens (Latin with accents, Cyrillic, Greek, CJK, Arabic, Hebrew, Indic) | 23 in the Latin alphabet, accents included (PP-OCR models; list in `ocr_status`) | **partial**: 0–3% of characters wrong on synthetic scans; no other script |
+| Languages | dozens (Latin with accents, Cyrillic, Greek, CJK, Arabic, Hebrew, Indic) | 23 in the Latin alphabet, accents included, and 7 in Cyrillic (PP-OCR models; list in `ocr_status`) | **partial**: 0–3% of characters wrong on synthetic scans; no other script |
 | Deskew, rotation, despeckle, background and halo removal, descreen | yes | rotation yes (sideways and upside-down pages, with text recognition); deskew for reading only (the image is not changed); no clean-up | **basic** |
 | Camera images (edges, perspective, whiteboard, card) | yes | no | none |
 | MRC (adaptive) compression, PDF/A output of scans | yes | no | none |

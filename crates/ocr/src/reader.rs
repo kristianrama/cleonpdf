@@ -35,6 +35,16 @@ const MAX_WIDTH: usize = 4800;
 /// A line read with less certainty than this (the average over its characters) is not text.
 const MIN_CONFIDENCE: f32 = 0.5;
 
+/// How many lines are read both ways to tell which way up a page is.
+const PROBED_LINES: usize = 3;
+/// Fewer characters than this don't tell which way up a page is.
+const PROBED_CHARACTERS: usize = 4;
+/// Lines read with this certainty are upright: upside down, none of the scripts comes near it.
+const CLEAR: f32 = 0.9;
+/// Lines read with less certainty than this are not legible. (Synthetic scans: 0.92 and more
+/// upright, 0.77 and less upside down.)
+const LEGIBLE: f32 = 0.8;
+
 /// A line cut out of an image: grey, `width` × [`HEIGHT`].
 struct Strip {
     grey: Vec<f32>,
@@ -243,6 +253,30 @@ impl Reader {
         Ok(out)
     }
 
+    /// Whether the lines found stand on their heads, told by reading the longest few both ways:
+    /// upside down, a line gives a third of its characters or fewer, and doubtful ones. `None` when
+    /// neither way gives text to judge by.
+    pub fn upside_down(&self, found: &Found) -> Result<Option<bool>, OcrError> {
+        let even = vec![1.0; self.characters.len()];
+        let mut longest: Vec<&LineBox> = found.boxes.iter().collect();
+        longest.sort_by(|a, b| b.size[0].total_cmp(&a.size[0]));
+        longest.truncate(PROBED_LINES);
+        let read = |flipped: bool| -> Result<Vec<Read>, OcrError> {
+            let mut all = Vec::new();
+            for b in &longest {
+                if let Some(strip) = cut(&found.image, b, flipped) {
+                    all.extend(self.classes(&strip, &even)?);
+                }
+            }
+            Ok(all)
+        };
+        let upright = read(false)?;
+        if upright.len() >= PROBED_CHARACTERS && confidence(&upright) >= CLEAR {
+            return Ok(Some(false));
+        }
+        Ok(way_up(&upright, &read(true)?))
+    }
+
     /// The likeliest class of each step of a line (each class counting by its weight), repeats and
     /// blanks dropped.
     fn classes(&self, strip: &Strip, weights: &[f32]) -> Result<Vec<Read>, OcrError> {
@@ -268,6 +302,18 @@ impl Reader {
             last = class;
         }
         Ok(read)
+    }
+}
+
+/// Whether text read as `upright` one way and as `flipped` the other stands on its head.
+fn way_up(upright: &[Read], flipped: &[Read]) -> Option<bool> {
+    // How many characters there are, each as far as it is certain.
+    let sum = |r: &[Read]| r.iter().map(|r| r.confidence).sum::<f32>();
+    let clear = |r: &[Read], other: &[Read]| r.len() >= PROBED_CHARACTERS && confidence(r) >= LEGIBLE && sum(r) >= sum(other) * 1.5;
+    match (clear(upright, flipped), clear(flipped, upright)) {
+        (true, _) => Some(false),
+        (_, true) => Some(true),
+        _ => None,
     }
 }
 
@@ -421,6 +467,17 @@ mod tests {
         let w = words(&read(&[(3, 0), (1, 2), (3, 4), (3, 5), (99, 6)]), &characters, &s);
         assert_eq!(w.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["a"]);
         assert!(words(&[], &characters, &s).is_empty());
+    }
+
+    #[test]
+    fn the_way_up_is_the_one_that_gives_more_text() {
+        let r = |n: usize, confidence: f32| vec![Read { class: 1, step: 0, confidence }; n];
+        assert_eq!(way_up(&r(60, 0.85), &r(20, 0.6)), Some(false));
+        assert_eq!(way_up(&r(20, 0.7), &r(60, 0.95)), Some(true));
+        assert_eq!(way_up(&r(20, 0.5), &r(18, 0.6)), None, "no text either way");
+        assert_eq!(way_up(&r(20, 0.9), &r(19, 0.9)), None, "the same both ways");
+        assert_eq!(way_up(&r(2, 0.95), &r(0, 0.0)), None, "too little to tell");
+        assert_eq!(way_up(&[], &[]), None);
     }
 
     /// A slanted line is cut out level.

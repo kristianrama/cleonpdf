@@ -145,10 +145,25 @@ impl Ocr {
         self.language
     }
 
+    /// The lines of text in a grey, RGB or RGBA image, `width` × `height` pixels, not yet read.
+    pub fn find_lines<'a>(&self, pixels: &'a [u8], width: u32, height: u32) -> Result<reader::Found<'a>, OcrError> {
+        self.finder.find(pixels, width, height)
+    }
+
+    /// Whether the lines found stand on their heads; `None` when that can't be told.
+    pub fn upside_down(&self, found: &reader::Found) -> Result<Option<bool>, OcrError> {
+        self.reader.upside_down(found)
+    }
+
+    /// Read the lines found.
+    pub fn read(&self, found: &reader::Found) -> Result<Vec<Line>, OcrError> {
+        self.reader.read(found, self.language)
+    }
+
     /// Recognise the text in a grey, RGB or RGBA image, `width` × `height` pixels: its lines, in
     /// reading order.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
-        self.reader.read(&self.finder.find(pixels, width, height)?, self.language)
+        self.read(&self.find_lines(pixels, width, height)?)
     }
 }
 
@@ -188,10 +203,12 @@ fn ink_extent(text: &str) -> (f64, f64) {
     if !text.chars().any(char::is_alphanumeric) {
         return (BOX_EM - DESCENT, -DESCENT);
     }
-    let tall = text
-        .chars()
-        .any(|c| c.is_uppercase() || c.is_ascii_digit() || "bdfhijklt!?/\\()[]{}|'\"#$%&@".contains(c) || (c.is_alphabetic() && !c.is_ascii()));
-    let low = text.chars().any(|c| "gjpqy()[]{}|_".contains(c));
+    // Of the small Cyrillic letters most are as high as an x; accented letters are all tall.
+    let small = |c: char| matches!(c, 'а'..='я' | 'ѐ'..='џ') && !"бёйђѓіїјћќѐѝўф".contains(c) || "ґғқңөұүәҳ".contains(c);
+    let tall = text.chars().any(|c| {
+        c.is_uppercase() || c.is_ascii_digit() || "bdfhijklt!?/\\()[]{}|'\"#$%&@".contains(c) || (c.is_alphabetic() && !c.is_ascii() && !small(c))
+    });
+    let low = text.chars().any(|c| "gjpqy()[]{}|_друјфцщџқңұү".contains(c));
     (if tall { CAP_HEIGHT } else { X_HEIGHT }, if low { -DESCENT } else { 0.0 })
 }
 
@@ -314,6 +331,10 @@ mod tests {
         assert_eq!(ink_extent("gap"), (X_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("Gallus.Ze@camtel.cm"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("Corporation"), (CAP_HEIGHT, -DESCENT));
+        assert_eq!(ink_extent("сон"), (X_HEIGHT, 0.0));
+        assert_eq!(ink_extent("супа"), (X_HEIGHT, -DESCENT));
+        assert_eq!(ink_extent("Дом"), (CAP_HEIGHT, 0.0));
+        assert_eq!(ink_extent("è"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("--"), (BOX_EM - DESCENT, -DESCENT));
         let w = PlacedWord { text: "gap".into(), origin: [0.0, 100.0], across: [20.0, 0.0], up: [0.0, 7.3] };
         let s = String::from_utf8(text_layer(&[w], "F").content).unwrap();

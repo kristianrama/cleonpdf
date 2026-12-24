@@ -270,7 +270,7 @@ Every asset CleonPDF includes, bundles or uses to build its published material, 
 | `hayro-cmap` 0.1.0 | `assets/cmaps.brotli` | Adobe CMap resources (predefined CJK CMaps) (non-visual data, AGENTS.md §1.1) | Adobe | BSD-3-Clause | https://github.com/adobe-type-tools/cmap-resources (via hayro-cmap) | Character-code mapping tables required to read CJK PDFs. Non-visual data, allowed by AGENTS.md §1.1 |
 | `hayro-interpret` 0.7.0 | `src/font/generated/metrics.rs` | Standard-14 font metrics and encodings (as Rust tables) (non-visual data, AGENTS.md §1.1) | Adobe (Core 14 AFM metrics, PDF specification encodings); tables by The Hayro Authors | MIT OR Apache-2.0 | ISO 32000-2 Annex D; Adobe Core14 AFM files (via vendored hayro-interpret) | Glyph widths and encodings for non-embedded standard fonts. Non-visual data, allowed by AGENTS.md §1.1 |
 
-## Downloaded at build time (23)
+## Downloaded at build time (25)
 
 Fonts are fetched by `cargo xtask demo-pdf` into `target/demo-fonts/`, OCR models by `cargo xtask models` into `assets/models/`; each is verified by SHA-256 and never committed.
 
@@ -299,6 +299,8 @@ Fonts are fetched by `cargo xtask demo-pdf` into `target/demo-fonts/`, OCR model
 | `ppocrv6-tiny-det.onnx` | PP-OCRv6 tiny text detection model | PaddlePaddle (the PaddleOCR authors) | Apache-2.0 | https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx at commit 2ba1506c0380b8f0b03dd142459aac66d4421f6c, the PaddleOCR project's own ONNX release (model card: apache-2.0) | Scan & OCR: finds the lines of text on page images, in any script (cargo xtask models) |
 | `ppocrv6-small-rec.onnx` | PP-OCRv6 small text recognition model | PaddlePaddle (the PaddleOCR authors) | Apache-2.0 | https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx at commit b8f84f0b80c529de40b4fbb3544b84fa7233a513, the PaddleOCR project's own ONNX release (model card: apache-2.0) | Scan & OCR: reads lines of text in the Latin alphabet (cargo xtask models) |
 | `ppocrv6-small-rec.yml` | PP-OCRv6 small text recognition model: configuration with its list of characters | PaddlePaddle (the PaddleOCR authors) | Apache-2.0 | https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx at commit b8f84f0b80c529de40b4fbb3544b84fa7233a513, the PaddleOCR project's own ONNX release (model card: apache-2.0) | Scan & OCR: the characters ppocrv6-small-rec.onnx reads (cargo xtask models) |
+| `cyrillic-ppocrv5-mobile-rec.onnx` | PP-OCRv5 mobile text recognition model for the Cyrillic alphabet | PaddlePaddle (the PaddleOCR authors) | Apache-2.0 | https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx at commit 2cef88145434beb8afa9dd82d77d799eb1ad7b29, the PaddleOCR project's own ONNX release (repository tagged apache-2.0) | Scan & OCR: reads lines of text in the Cyrillic alphabet (cargo xtask models) |
+| `cyrillic-ppocrv5-mobile-rec.yml` | PP-OCRv5 mobile text recognition model for the Cyrillic alphabet: configuration with its list of characters | PaddlePaddle (the PaddleOCR authors) | Apache-2.0 | https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx at commit 2cef88145434beb8afa9dd82d77d799eb1ad7b29, the PaddleOCR project's own ONNX release (repository tagged apache-2.0) | Scan & OCR: the characters cyrillic-ppocrv5-mobile-rec.onnx reads (cargo xtask models) |
 
 ## Optional build inputs (1)
 

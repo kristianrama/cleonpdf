@@ -2812,8 +2812,7 @@ fn turned_scan(s: &mut Session, text: &str, quarters: u8, degrees: f64) -> DocId
     s.open("scan.pdf", None, scan, None).unwrap()
 }
 
-/// Pangrams: more letters reach below the line than in ordinary writing, which makes the way up
-/// hardest to tell.
+/// Pangrams: more letters reach below the line than in ordinary writing.
 const PANGRAMS: &str = "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nSphinx of black quartz, judge my vow.\nHow vexingly quick daft zebras jump!";
 
 /// A letter, as most scanned pages are: ordinary sentences.
@@ -2858,21 +2857,38 @@ fn text_scan_pixels(s: &mut Session, text: &str, quarters: u8, degrees: f64) -> 
     (w, h, px)
 }
 
-/// How a scan of real text is turned is told from its pixels alone (no models needed): sideways
-/// either way, upside down, and upright, also at a slant. Pangrams, with far more letters
-/// reaching below the line than ordinary writing, may be left as they are, but are never turned
-/// the wrong way.
+/// Whether the lines of a scan of real text run along it or across is told from its pixels alone (no
+/// models needed), also at a slant.
 #[test]
-fn the_turn_of_a_scan_is_found_from_its_letters() {
+fn sideways_scans_are_told_from_their_lines() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
-    for quarters in 0..4u8 {
-        let want = (quarters > 0).then_some(u16::from(quarters) * 90);
-        for degrees in [0.0, -6.0, 8.0, 14.0] {
-            let (w, h, px) = text_scan_pixels(&mut s, LETTER, quarters, degrees);
-            assert_eq!(ocr::Turn::detect(&px, w, h).map(|t| t.degrees()), want, "a letter, {quarters} quarter turns at {degrees}°");
-            let (w, h, px) = text_scan_pixels(&mut s, PANGRAMS, quarters, degrees);
-            let found = ocr::Turn::detect(&px, w, h).map(|t| t.degrees());
-            assert!(found.is_none() || found == want, "pangrams, {quarters} quarter turns at {degrees}°: {found:?}");
+    for text in [LETTER, PANGRAMS] {
+        for quarters in 0..4u8 {
+            for degrees in [0.0, -6.0, 8.0, 14.0] {
+                let (w, h, px) = text_scan_pixels(&mut s, text, quarters, degrees);
+                assert_eq!(ocr::Turn::sideways(&px, w, h).is_some(), quarters % 2 == 1, "{quarters} quarter turns at {degrees}°");
+            }
+        }
+    }
+}
+
+/// Which way up a page is, is told by reading it, so also where the shapes of the letters say little:
+/// pangrams, capitals, figures.
+#[test]
+fn recognize_text_turns_pages_whose_letters_look_alike_both_ways() {
+    if !ocr::available("en") {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let capitals = "NOTICE OF MEETING\nALL MEMBERS ARE INVITED\nTO THE ANNUAL ASSEMBLY\nON MONDAY AT NOON";
+    let figures = "1204 3377 5512\n4410 2093 7745\n2231 4872 1005\n7034 1125 4437";
+    for (text, word) in [(PANGRAMS, "vexingly"), (capitals, "assembly"), (figures, "4872")] {
+        for quarters in 0..4u8 {
+            let id = turned_scan(&mut s, text, quarters, 0.0);
+            let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
+            assert_eq!(found[0].turned.unwrap_or(0), u16::from(quarters) * 90, "{word}, {quarters}");
+            assert!(found[0].text().to_lowercase().contains(word), "{quarters}: {}", found[0].text());
         }
     }
 }
@@ -2949,7 +2965,10 @@ fn recognize_text_shows_a_sideways_scan_upright() {
             ..Default::default()
         });
         assert!(shot.height > shot.width, "{case}: a portrait letter");
-        assert_eq!(ocr::Turn::detect(&shot.rgba, shot.width, shot.height), None, "{case}");
+        assert_eq!(ocr::Turn::sideways(&shot.rgba, shot.width, shot.height), None, "{case}");
+        let reader = ocr::engine("en").unwrap();
+        let lines = reader.find_lines(&shot.rgba, shot.width, shot.height).unwrap();
+        assert_eq!(reader.upside_down(&lines).unwrap(), Some(false), "{case}");
         assert!(page_texts(&s, id)[0].to_lowercase().contains("cabinets"), "{case}");
         // One step back takes both away.
         s.undo(id).unwrap();
@@ -3017,7 +3036,8 @@ fn scan_of(s: &mut Session, pdf: Arc<Vec<u8>>) -> DocId {
     s.open("scan.pdf", None, scan, None).unwrap()
 }
 
-/// Accented letters are read, in the text of the page too, also those standard Helvetica can't hold.
+/// Accented and Cyrillic letters are read, in the text of the page too, though standard Helvetica
+/// can't hold most of them.
 #[test]
 fn recognize_text_reads_accented_letters() {
     if !ocr::available("it") {
@@ -3035,6 +3055,9 @@ fn recognize_text_reads_accented_letters() {
         ),
         ("cs", "Příliš žluťoučký kůň stojí u řeky\na děti šly včera do školy.", "příliš kůň stojí řeky děti šly včera školy"),
         ("tr", "Öğrenciler şiir okudu, çünkü ağaçların\naltında gölge vardı.", "öğrenciler şiir çünkü ağaçların gölge vardı"),
+        ("ru", "Съешь же ещё этих мягких булок.\nДоговор № 15 подписан 3 марта.", "съешь ещё этих мягких булок договор № подписан марта"),
+        ("uk", "Щастя — це їхній дім, де є місце всім.\nВвечері ми підемо до міста.", "щастя їхній дім є місце всім ввечері підемо"),
+        ("sr", "Љубазни ђак је јуче дошао у школу\nпре свих, ћутке.", "љубазни ђак јуче дошао школу свих ћутке"),
         ("ro", "Mâine vor veni mulți oaspeți la țară,\ncând câmpia tace și vântul bate.", "mâine mulți oaspeți țară când câmpia și vântul"),
     ];
     for (language, text, words) in cases {
