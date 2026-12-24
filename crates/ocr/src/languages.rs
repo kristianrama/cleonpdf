@@ -4,7 +4,7 @@
 /// A language of [`LANGUAGES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Language {
-    /// ISO 639-1 code.
+    /// ISO 639-1 code; Chinese with the script it is written in (`zh-hans`, `zh-hant`).
     pub code: &'static str,
     /// Its name in the language itself (shown as it is in every interface language).
     pub name: &'static str,
@@ -19,14 +19,36 @@ pub struct Language {
 pub enum Script {
     Latin,
     Cyrillic,
+    Japanese,
+    Chinese,
+    Korean,
 }
 
 impl Script {
+    /// Whether pages in it may be written in columns from top to bottom.
+    pub(crate) fn has_columns(self) -> bool {
+        matches!(self, Script::Japanese | Script::Chinese | Script::Korean)
+    }
+
+    /// Whether `c` is a character of the script itself, for the scripts too large to list.
+    fn has(self, c: char) -> bool {
+        let han = matches!(c, '\u{2E80}'..='\u{2FDF}' | '\u{3005}'..='\u{3007}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}');
+        match self {
+            Script::Latin | Script::Cyrillic => false,
+            Script::Japanese => {
+                han || matches!(c, '\u{3031}'..='\u{3035}' | '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
+            }
+            Script::Chinese => han || matches!(c, '\u{3100}'..='\u{312F}' | '\u{31A0}'..='\u{31BF}'),
+            Script::Korean => han || matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}'),
+        }
+    }
+
     /// The model that reads it and the list of its characters, as named in ATTRIBUTION.toml.
     pub fn files(self) -> (&'static str, &'static str) {
         match self {
-            Script::Latin => ("ppocrv6-small-rec.onnx", "ppocrv6-small-rec.yml"),
+            Script::Latin | Script::Japanese | Script::Chinese => ("ppocrv6-small-rec.onnx", "ppocrv6-small-rec.yml"),
             Script::Cyrillic => ("cyrillic-ppocrv5-mobile-rec.onnx", "cyrillic-ppocrv5-mobile-rec.yml"),
+            Script::Korean => ("korean-ppocrv5-mobile-rec.onnx", "korean-ppocrv5-mobile-rec.yml"),
         }
     }
 }
@@ -72,6 +94,10 @@ pub const LANGUAGES: &[Language] = &[
     cyrillic("ru", "Русский", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"),
     cyrillic("sr", "Српски", "абвгдђежзијклљмнњопрстћуфхцчџш"),
     cyrillic("uk", "Українська", "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"),
+    Language { code: "ko", name: "한국어", script: Script::Korean, letters: "" },
+    Language { code: "ja", name: "日本語", script: Script::Japanese, letters: "" },
+    Language { code: "zh-hans", name: "简体中文", script: Script::Chinese, letters: "" },
+    Language { code: "zh-hant", name: "繁體中文", script: Script::Chinese, letters: "" },
 ];
 
 /// How much less a letter counts that the language is not written with. Small enough to settle
@@ -100,13 +126,35 @@ impl Language {
     }
 
     fn uses(&self, c: char) -> bool {
-        self.letters.contains(c) || self.letters.chars().any(|l| l.to_uppercase().eq([c])) || (self.code == "tr" && c == 'İ')
+        self.script.has(c) || self.letters.contains(c) || self.letters.chars().any(|l| l.to_uppercase().eq([c])) || (self.code == "tr" && c == 'İ')
+    }
+
+    /// A full stop or comma after an ideograph or kana is a full-width one, though it may be read
+    /// as the small Western one (unless a letter or figure follows: `第3.5版`, `A,B`).
+    fn full_width_stops(&self, word: &str) -> String {
+        let mut out = String::with_capacity(word.len());
+        let mut before = None;
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            let ends = before.is_some_and(|b| self.script.has(b)) && !chars.peek().is_some_and(char::is_ascii_alphanumeric);
+            out.push(match c {
+                '.' if ends => '。',
+                ',' if ends && self.script == Script::Japanese => '、',
+                ',' if ends => '，',
+                _ => c,
+            });
+            before = Some(c);
+        }
+        out
     }
 
     /// Mend what the models are known to misread in this language: the caron that ď, ť and ľ
     /// carry as an apostrophe read as one, a comma below read as a cedilla or a dot above, and Æ read
     /// as two letters.
     pub(crate) fn mend(&self, word: String) -> String {
+        if matches!(self.script, Script::Japanese | Script::Chinese) {
+            return self.full_width_stops(&word);
+        }
         let pairs: &[(&str, &str)] = match self.code {
             "cs" => &[("d'", "ď"), ("d’", "ď"), ("t'", "ť"), ("t’", "ť"), ("ď'", "ď"), ("ť'", "ť")],
             "sk" => &[
@@ -138,7 +186,7 @@ mod tests {
 
     #[test]
     fn languages_are_listed_once_and_by_name() {
-        for w in LANGUAGES.windows(2).filter(|w| w[0].script == w[1].script) {
+        for w in LANGUAGES.windows(2).filter(|w| w[0].script == w[1].script && w[0].script != Script::Chinese) {
             let key = |l: &Language| l.name.replace('Č', "C").replace('Қ', "К").to_lowercase();
             assert!(key(&w[0]) < key(&w[1]), "{} {}", w[0].name, w[1].name);
         }
@@ -166,6 +214,11 @@ mod tests {
             own.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), 1.0, "{code} {c}"));
             foreign.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), FOREIGN, "{code} {c}"));
         }
+        for (code, own, foreign) in [("ja", "猫あア々ー漢", "é한"), ("zh-hans", "国说", "あ한"), ("zh-hant", "國說", "ア"), ("ko", "한국韓", "あ")]
+        {
+            own.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), 1.0, "{code} {c}"));
+            foreign.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), FOREIGN, "{code} {c}"));
+        }
         // Signs, digits and the ordinals are nobody's letters.
         ["€", "5", "«", "º", " ", ""].iter().for_each(|c| assert_eq!(of("it", c), 1.0, "{c}"));
         assert_eq!(of("it", "猫"), FOREIGN);
@@ -180,6 +233,9 @@ mod tests {
         assert_eq!(mend("ro", "Şi ţara"), "Și țara");
         assert_eq!(mend("tr", "şiir"), "şiir");
         assert_eq!(mend("cs", "l'udia"), "l'udia", "Czech has no ľ");
+        assert_eq!(mend("zh-hans", "有效期为两年."), "有效期为两年。");
+        assert_eq!(mend("zh-hant", "生效,有效1,200.50元"), "生效，有效1,200.50元");
+        assert_eq!(mend("ja", "猫,犬.第3.5版"), "猫、犬。第3.5版");
         assert_eq!(mend("nb", "AErlig"), "Ærlig");
         assert_eq!(mend("nb", "AEG"), "AEG");
         assert_eq!(mend("it", "dell'università"), "dell'università");

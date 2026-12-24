@@ -3086,7 +3086,7 @@ licence = "Apache-2.0"
 licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
 licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
 kind = "model"
-usage = "Scan & OCR: reads lines of text in the Latin alphabet (cargo xtask models)"
+usage = "Scan & OCR: reads lines of text in the Latin alphabet, Japanese and Chinese (cargo xtask models)"
 sha256 = "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
 
 [[fetched]]
@@ -3127,6 +3127,32 @@ licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d
 kind = "model"
 usage = "Scan & OCR: the characters cyrillic-ppocrv5-mobile-rec.onnx reads (cargo xtask models)"
 sha256 = "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501"
+
+[[fetched]]
+file = "korean-ppocrv5-mobile-rec.onnx"
+url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.onnx"
+title = "PP-OCRv5 mobile text recognition model for Korean"
+author = "PaddlePaddle (the PaddleOCR authors)"
+source = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx at commit 5c6f574b8e2230adf4287b33e736d71b9fabd28e, the PaddleOCR project's own ONNX release (repository tagged apache-2.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
+licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+kind = "model"
+usage = "Scan & OCR: reads lines of text in Korean (cargo xtask models)"
+sha256 = "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08"
+
+[[fetched]]
+file = "korean-ppocrv5-mobile-rec.yml"
+url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.yml"
+title = "PP-OCRv5 mobile text recognition model for Korean: configuration with its list of characters"
+author = "PaddlePaddle (the PaddleOCR authors)"
+source = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx at commit 5c6f574b8e2230adf4287b33e736d71b9fabd28e, the PaddleOCR project's own ONNX release (repository tagged apache-2.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
+licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+kind = "model"
+usage = "Scan & OCR: the characters korean-ppocrv5-mobile-rec.onnx reads (cargo xtask models)"
+sha256 = "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998"
 
 [[build_input]]
 name = "craft-fonts"

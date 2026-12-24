@@ -14,7 +14,7 @@ use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, NdTensorView, Tensor};
 
 use crate::deskew::{channels, otsu};
-use crate::lines::{LineBox, Thresholds, find, reading_order};
+use crate::lines::{LineBox, Thresholds, find, in_columns, reading_order, stand_up};
 use crate::{Language, Line, OcrError, Word, alphabet};
 
 /// The longer side of the image lines are looked for in, in pixels: about 150 dpi for a page.
@@ -30,6 +30,8 @@ const MARGIN: f32 = 0.3;
 const HEIGHT: usize = 48;
 /// The width of one step of the reader, in pixels of the scaled line.
 const STEP: usize = 8;
+/// A gap narrower than this, in pixels of the scaled line, is never a space the model missed.
+const MIN_SPACE: usize = 8;
 /// The widest scaled line; a longer one is squeezed.
 const MAX_WIDTH: usize = 4800;
 /// A line read with less certainty than this (the average over its characters) is not text.
@@ -37,6 +39,9 @@ const MIN_CONFIDENCE: f32 = 0.5;
 
 /// How many lines are read both ways to tell which way up a page is.
 const PROBED_LINES: usize = 3;
+/// How many characters of each of these lines are read by themselves to tell columns from lines
+/// turned on their side.
+const PROBED_CELLS: usize = 6;
 /// Fewer characters than this don't tell which way up a page is.
 const PROBED_CHARACTERS: usize = 4;
 /// Lines read with this certainty are upright: upside down, none of the scripts comes near it.
@@ -191,13 +196,14 @@ impl Finder {
         };
         let found = find(&map, w, h, THRESHOLDS);
         // Back to the image's own pixels (the two scales differ by rounding only).
-        let boxes: Vec<LineBox> = found
+        let mut boxes: Vec<LineBox> = found
             .into_iter()
             .map(|b| {
                 let height = b.size[1] * ky;
                 LineBox { center: [b.center[0] * kx, b.center[1] * ky], size: [b.size[0] * kx + MARGIN * height, height], angle: b.angle }
             })
             .collect();
+        stand_up(&mut boxes);
         let order = reading_order(&boxes);
         Ok(Found { image, boxes: order.iter().filter_map(|i| boxes.get(*i).copied()).collect() })
     }
@@ -243,6 +249,7 @@ impl Reader {
                 .into_iter()
                 .map(|(text, [l, t, r, d])| Word {
                     text: language.mend(text),
+                    down: b.is_column(),
                     rect: b.bounds(l * scale[0], t * scale[1], r * scale[0], d * scale[1]),
                 })
                 .collect();
@@ -251,6 +258,37 @@ impl Reader {
             }
         }
         Ok(out)
+    }
+
+    /// Whether the lines found, which run down the image, are columns of upright characters rather than
+    /// lines turned on their side (`flipped`: seen with the image upside down). Both read alike along
+    /// the line, so characters are read one by one as well, each cut out both ways.
+    pub fn is_written_down(&self, found: &Found, flipped: bool) -> Result<bool, OcrError> {
+        if !in_columns(&found.boxes) {
+            return Ok(false);
+        }
+        let even = vec![1.0; self.characters.len()];
+        let mut columns: Vec<&LineBox> = found.boxes.iter().filter(|b| b.is_column()).collect();
+        columns.sort_by(|a, b| b.size[0].total_cmp(&a.size[0]));
+        let (mut upright, mut turned) = (0.0f32, 0.0f32);
+        for b in columns.into_iter().take(PROBED_LINES) {
+            let Some(strip) = cut(&found.image, b, flipped) else { continue };
+            let step = b.size[0] / strip.width as f32 * STEP as f32;
+            for r in self.classes(&strip, &even)?.into_iter().filter(|r| r.confidence >= CLEAR).take(PROBED_CELLS) {
+                let along = (r.step as f32 + 0.5) * step;
+                let center = b.at(if flipped { b.size[0] - along } else { along }, b.size[1] / 2.0);
+                let certain = |angle: f32| -> Result<f32, OcrError> {
+                    let cell = LineBox { center, size: [b.size[1]; 2], angle };
+                    let Some(strip) = cut(&found.image, &cell, flipped) else { return Ok(0.0) };
+                    Ok(self.classes(&strip, &even)?.iter().filter(|c| c.class == r.class).map(|c| c.confidence).fold(0.0, f32::max))
+                };
+                upright += certain(b.angle - std::f32::consts::FRAC_PI_2)?;
+                turned += certain(b.angle)?;
+            }
+        }
+        // The model also knows characters lying on their left side, as in a column cut out level, so
+        // those of a column read well both ways; those of a line on its side read one way only.
+        Ok(upright * 2.0 > turned)
     }
 
     /// Whether the lines found stand on their heads, told by reading the longest few both ways:
@@ -375,32 +413,59 @@ fn words(read: &[Read], characters: &[String], strip: &Strip) -> Vec<(String, [f
         inked.iter_mut().zip(row).for_each(|(c, i)| *c |= *i);
     }
     let middle = |r: &Read| (r.step * STEP + STEP / 2).min(strip.width);
-    let space = |r: &Read| characters.get(r.class).is_none_or(|c| c.trim().is_empty());
-    let mut out: Vec<(String, [f32; 4])> = Vec::new();
-    let mut from = 0;
-    let mut runs = read.chunk_by(|a, b| space(a) == space(b)).filter(|r| r.first().is_some_and(|f| !space(f))).peekable();
-    while let Some(word) = runs.next() {
-        // The model sees a space somewhere near the gap; the gap itself is the widest one between
-        // the letters on its two sides.
-        let to = match (word.last(), runs.peek().and_then(|next| next.first())) {
-            (Some(last), Some(next)) => gap(&inked, middle(last), middle(next)),
-            _ => strip.width,
+    let text = |r: &Read| characters.get(r.class).map(|c| c.trim()).filter(|c| !c.is_empty());
+    // Each character with the gap before it (none before the first): how wide it is and where its
+    // middle is, and whether a space was read there. The model sees a space only somewhere near the
+    // gap; the gap itself is the widest one between the two characters' middles.
+    let mut letters: Vec<(&str, usize, usize, bool)> = Vec::new();
+    let mut before: Option<&Read> = None;
+    let mut spaced = false;
+    for r in read {
+        let Some(c) = text(r) else {
+            spaced = true;
+            continue;
         };
-        let text: String = word.iter().filter_map(|r| characters.get(r.class)).map(String::as_str).collect();
+        let (width, at) = before.map_or((0, 0), |b| gap(&inked, middle(b), middle(r)));
+        letters.push((c, width, at, spaced && before.is_some()));
+        (before, spaced) = (Some(r), false);
+    }
+    // Some spaces are missed, in Korean above all: a gap far wider than the line's others is one, but
+    // not beside an ideograph, kana or full-width sign, whose square has room to spare.
+    let mut widths: Vec<usize> = letters.iter().skip(1).filter(|l| !l.3).map(|l| l.1).collect();
+    widths.sort_unstable();
+    let usual = widths.get(widths.len() / 2).copied().unwrap_or(0);
+    let square = |c: &str| c.chars().any(cleonpdf_fonts::kinsoku::wide);
+    let mut out: Vec<(String, [f32; 4])> = Vec::new();
+    let (mut word, mut from) = (String::new(), 0);
+    let mut end = |word: &mut String, from: usize, to: usize| {
+        let word = std::mem::take(word);
+        if word.is_empty() {
+            return;
+        }
         let [l, mut t, r, mut b] = tight(&ink, strip.width, from, to);
-        if !text.chars().any(char::is_alphanumeric) {
+        if !word.chars().any(char::is_alphanumeric) {
             // A dash or a quotation mark says nothing about the size of the text: the line does.
             [_, t, _, b] = line;
         }
-        out.push((text, [l, t, r, b]));
-        from = to;
+        out.push((word, [l, t, r, b]));
+    };
+    let mut last = "";
+    for (c, width, at, spaced) in letters {
+        let wide = width >= MIN_SPACE && width * 2 >= usual * 5 && !square(last) && !square(c);
+        if spaced || wide {
+            end(&mut word, from, at);
+            from = at;
+        }
+        word.push_str(c);
+        last = c;
     }
+    end(&mut word, from, strip.width);
     out
 }
 
-/// The middle of the widest run of columns without ink between `from` and `to`, or halfway when
-/// there is none.
-fn gap(inked: &[bool], from: usize, to: usize) -> usize {
+/// The widest run of columns without ink between `from` and `to`: its width and its middle (halfway
+/// when there is none).
+fn gap(inked: &[bool], from: usize, to: usize) -> (usize, usize) {
     let mut best = (0, (from + to) / 2);
     let mut start = from;
     for (x, ink) in inked.iter().enumerate().take(to.saturating_add(1)).skip(from) {
@@ -410,7 +475,7 @@ fn gap(inked: &[bool], from: usize, to: usize) -> usize {
             best = (x + 1 - start, (start + x).div_ceil(2));
         }
     }
-    best.1
+    best
 }
 
 /// The box around the ink between columns `from` and `to`; the whole part when there is none.
@@ -458,6 +523,12 @@ mod tests {
         let s = strip(128, &bars, 240.0, 20.0);
         let w = words(&read(&[(1, 2), (2, 4), (3, 5), (2, 12)]), &characters, &s);
         assert_eq!(w.iter().map(|w| [w.1[0], w.1[2]]).collect::<Vec<_>>(), [[10.0, 50.0], [90.0, 110.0]]);
+        // A space the model missed: a gap far wider than the others, unless an ideograph is beside it.
+        let s = strip(128, &[(10, 10, 18, 40), (20, 10, 28, 40), (30, 10, 38, 40), (56, 10, 64, 40), (66, 10, 74, 40)], 240.0, 20.0);
+        let line = read(&[(1, 1), (2, 2), (1, 4), (2, 7), (1, 8)]);
+        assert_eq!(words(&line, &characters, &s).iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["aba", "ba"]);
+        let han: Vec<String> = ["", "a", "猫"].map(String::from).to_vec();
+        assert_eq!(words(&line, &han, &s).iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["a猫a猫a"]);
         // A mark on its own is as high as the line.
         let s = strip(128, &[(10, 10, 50, 40), (90, 24, 110, 28)], 240.0, 20.0);
         let marks: Vec<String> = ["", "a", "—", " "].map(String::from).to_vec();

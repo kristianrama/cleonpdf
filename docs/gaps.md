@@ -259,17 +259,18 @@ update the numbers.
   (`AGENTS.md` §4).
 - **Estimate:** 45–80 h (≈ 0.2–0.4 h per issue). **Doc:** this file.
 
-### 7. OCR reads only the Latin and Cyrillic alphabets
+### 7. OCR lacks Greek, Arabic, Hebrew and Indic scripts, and clean-up
 
-- **Missing:** every other script; editable-text output; straightening
+- **Missing:** Greek, Arabic, Hebrew, Thai and Indic scripts; several languages on one page;
+  editable-text output; straightening
   the page image itself (a slanted page is straightened for reading only, 2026-12-22; a sideways
   or upside-down one is read and rotated upright, 2026-12-23), despeckle, background and camera
   clean-up; MRC compression; pluggable engines; OCR in the browser; scanner input.
-- **Evidence:** `ocr.ocr-languages` partial (23 languages in the Latin alphabet and 7 in Cyrillic since 2026-12-24,
+- **Evidence:** `ocr.ocr-languages` partial (23 languages in the Latin alphabet, 7 in Cyrillic, Japanese, Chinese and Korean since 2026-12-24,
   Dutch of [#744](https://github.com/storytold/pdfcraft/issues/744) included). Acrobat ships on-device recognition for dozens of languages.
 - **Impact:** scanned documents are a core Pro workflow outside English.
-- **Estimate:** 35–65 h. PaddleOCR publishes openly licensed models (Apache-2.0) for Greek,
-  CJK, Arabic, Thai and Indic scripts. **Doc:**
+- **Estimate:** 20–45 h. PaddleOCR publishes openly licensed models (Apache-2.0) for Greek,
+  Arabic, Thai and Indic scripts. **Doc:**
   [file-format-parity.md](file-format-parity.md).
 
 ### 8. Office export weak, Office import absent

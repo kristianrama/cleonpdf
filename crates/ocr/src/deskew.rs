@@ -20,7 +20,7 @@ pub const MAX_DEGREES: f32 = 15.0;
 /// it.
 pub const MIN_DEGREES: f32 = 0.5;
 /// The image is looked at in square cells, so that its longer side has at most this many.
-pub(crate) const CELLS: u32 = 1000;
+const CELLS: u32 = 1000;
 /// At most this many ink cells are counted (a dense page is sampled evenly).
 const MAX_POINTS: usize = 200_000;
 /// Fewer ink cells than this is not enough text to judge a tilt by.
@@ -28,7 +28,7 @@ const MIN_POINTS: usize = 64;
 /// The best angle's score must beat the average over all the angles tried by this factor: a
 /// photograph or a page of shapes scores about the same at every angle and is left alone (a disc
 /// varies by under 10%; eight lines of text peak at about 15 times the average).
-pub(crate) const MIN_CONTRAST: f64 = 3.0;
+const MIN_CONTRAST: f64 = 3.0;
 /// The straightened copy may hold at most this many pixels.
 pub(crate) const MAX_PIXELS: u64 = 1 << 28;
 
@@ -86,7 +86,7 @@ pub(crate) fn otsu(hist: &[u64; 256]) -> u8 {
 /// The ink of an image looked at in square cells, so that its longer side has at most `cells`
 /// of them: the inked cells' positions relative to its centre (in cells), and the cell side in
 /// pixels.
-pub(crate) fn ink(pixels: &[u8], width: u32, height: u32, cells: u32) -> Option<(Vec<[f32; 2]>, u32)> {
+fn ink(pixels: &[u8], width: u32, height: u32, cells: u32) -> Option<(Vec<[f32; 2]>, u32)> {
     let ch = channels(pixels.len(), width, height)?;
     let cell = width.max(height).div_ceil(cells.max(1)).max(1);
     let (cw, chh) = (width.div_ceil(cell), height.div_ceil(cell));
@@ -130,7 +130,7 @@ pub(crate) fn ink(pixels: &[u8], width: u32, height: u32, cells: u32) -> Option<
 
 /// The projection profile of the ink turned level by `degrees`: how much ink falls in each row of
 /// `rows` (which it clears first).
-pub(crate) fn profile(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) {
+fn profile(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) {
     let (sin, cos) = degrees.to_radians().sin_cos();
     rows.iter_mut().for_each(|r| *r = 0.0);
     let half = (rows.len() / 2) as f64;
@@ -154,20 +154,20 @@ pub(crate) fn profile(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) {
 
 /// How sharply the ink's rows change when the image is turned level by `degrees`: the sum of the
 /// squared differences between neighbouring rows of the projection profile.
-pub(crate) fn score(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) -> f64 {
+fn score(points: &[[f32; 2]], degrees: f64, rows: &mut [f64]) -> f64 {
     profile(points, degrees, rows);
     rows.windows(2).map(|w| if let [a, b] = w { (a - b).powi(2) } else { 0.0 }).sum()
 }
 
 /// The rows a profile of an image `width` × `height` needs: every row a turned point can fall
 /// in (the cell grid's diagonal), and a margin.
-pub(crate) fn profile_rows(width: u32, height: u32) -> Vec<f64> {
+fn profile_rows(width: u32, height: u32) -> Vec<f64> {
     let side = width.max(height).div_ceil(width.max(height).div_ceil(CELLS).max(1)) as usize;
     vec![0f64; side.saturating_mul(3).saturating_add(4)]
 }
 
 /// The coarse search: each half degree within [`MAX_DEGREES`] either way, and its score.
-pub(crate) fn coarse_scores(points: &[[f32; 2]], rows: &mut [f64]) -> Vec<(f64, f64)> {
+fn coarse_scores(points: &[[f32; 2]], rows: &mut [f64]) -> Vec<(f64, f64)> {
     let steps = (MAX_DEGREES * 2.0) as i32;
     (-steps..=steps)
         .map(|i| {
@@ -179,7 +179,7 @@ pub(crate) fn coarse_scores(points: &[[f32; 2]], rows: &mut [f64]) -> Vec<(f64, 
 
 /// The best angle and its score, after the fine search (every twentieth of a degree) around the
 /// best of `coarse`.
-pub(crate) fn refine(points: &[[f32; 2]], coarse: &[(f64, f64)], rows: &mut [f64]) -> (f64, f64) {
+fn refine(points: &[[f32; 2]], coarse: &[(f64, f64)], rows: &mut [f64]) -> (f64, f64) {
     let (mut best, mut best_score) = coarse.iter().copied().fold((0.0, f64::MIN), |b, c| if c.1 > b.1 { c } else { b });
     let centre = best;
     for i in -10..=10 {
@@ -193,7 +193,7 @@ pub(crate) fn refine(points: &[[f32; 2]], coarse: &[(f64, f64)], rows: &mut [f64
 }
 
 /// The mean of the scores in `coarse`.
-pub(crate) fn mean(coarse: &[(f64, f64)]) -> f64 {
+fn mean(coarse: &[(f64, f64)]) -> f64 {
     coarse.iter().map(|c| c.1).sum::<f64>() / coarse.len().max(1) as f64
 }
 

@@ -138,33 +138,24 @@ impl OcrJob {
     /// Read a page image. One scanned sideways or upside down is read from an upright copy, and one
     /// scanned at a slant from a level copy of that.
     fn read(&self, ocr: &Ocr, pixels: &[u8], width: u32, height: u32) -> Result<ReadImage, OcrError> {
-        let mut turn = if self.settings.auto_rotate { Turn::sideways(pixels, width, height) } else { None };
-        let mut check = self.settings.auto_rotate;
-        let (page_width, page_height) = (width, height);
-        loop {
-            let upright = turn.and_then(|t| Some((t, t.upright(pixels)?)));
-            let (pixels, (width, height)) = upright.as_ref().map_or((pixels, (width, height)), |(t, grey)| (grey.as_slice(), t.size()));
-            let deskew = if self.settings.deskew { Deskew::detect(pixels, width, height) } else { None };
-            let straight = deskew.and_then(|d| Some((d, d.straighten(pixels)?)));
-            let (pixels, (width, height)) = straight.as_ref().map_or((pixels, (width, height)), |(d, grey)| (grey.as_slice(), d.size()));
-            let found = ocr.find_lines(pixels, width, height)?;
-            // Once, a few of the lines are read to see which way up they are.
-            if std::mem::take(&mut check) {
-                match ocr.upside_down(&found)? {
-                    Some(true) => {
-                        turn = Turn::reversed(turn, page_width, page_height);
-                        continue;
-                    }
-                    // Lines along the page that can't be read either way are no text turned sideways.
-                    None if turn.is_some() => {
-                        turn = None;
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            return Ok(ReadImage { lines: ocr.read(&found)?, turn: upright.map(|(t, _)| t), deskew: straight.map(|(d, _)| d) });
+        let mut found = None;
+        let mut turn = None;
+        if self.settings.auto_rotate {
+            let lines = ocr.find_lines(pixels, width, height)?;
+            turn = ocr.turn(&lines)?.and_then(|quarters| Turn::new(quarters, width, height));
+            found = Some(lines);
         }
+        let upright = turn.and_then(|t| Some((t, t.upright(pixels)?)));
+        let (pixels, (width, height)) = upright.as_ref().map_or((pixels, (width, height)), |(t, grey)| (grey.as_slice(), t.size()));
+        let deskew = if self.settings.deskew { Deskew::detect(pixels, width, height) } else { None };
+        let straight = deskew.and_then(|d| Some((d, d.straighten(pixels)?)));
+        let (pixels, (width, height)) = straight.as_ref().map_or((pixels, (width, height)), |(d, grey)| (grey.as_slice(), d.size()));
+        let lines = match found {
+            // The page was read as it is to see how it is turned: its lines are the ones wanted.
+            Some(lines) if upright.is_none() && straight.is_none() => ocr.read(&lines)?,
+            _ => ocr.read(&ocr.find_lines(pixels, width, height)?)?,
+        };
+        Ok(ReadImage { lines, turn: upright.map(|(t, _)| t), deskew: straight.map(|(d, _)| d) })
     }
 
     /// Read the pages. `progress(done, total)` is called before each page; returning `false`
