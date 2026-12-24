@@ -254,7 +254,7 @@ stage set to pre-alpha; see the revision history.)
 | Rendering: a fidelity harness against Acrobat captures (local, clean-room) and fixing what it finds; settle the renderer (own M2 devices, or #841's proposal); ~~Chinese UI faces in releases~~ **desktop done 2026-10-28** (web face remains) | 80–140 |
 | Editing existing text robust on real files: subset fonts, CJK, RTL, rotated text | 70–120 |
 | Printing on Windows and the web | 15–30 |
-| OCR in the major languages (accents, Cyrillic, CJK), deskew and rotation | 35–60 |
+| OCR in the major languages (accents, Cyrillic, CJK), deskew and rotation: **read since 2026-12-24** on synthetic scans; left: a check on real ones, and what it finds | 35–60 |
 | Export: Word that keeps layout; Excel and PowerPoint | 45–80 |
 | Signatures: timestamp servers, online revocation and LTV, PKCS #11, OS trust | 30–55 |
 | PDF/A (all parts and levels), PDF/UA validation, a first Preflight | 45–80 |
