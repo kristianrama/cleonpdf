@@ -2444,7 +2444,13 @@ fn run_edit(doc: &mut cleonpdf_cos::Document, edit: &Edit, cx: &mut EditCtx) -> 
         }
         Edit::SetDocumentScript { name, script } => cleonpdf_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
-            cleonpdf_edit::stamp(doc, *page, "OCR", cleonpdf_ocr::text_layer(words))?;
+            let font = cleonpdf_edit::free_font_name(doc, *page, "PCText")?;
+            let layer = cleonpdf_ocr::text_layer(words, &font);
+            if !layer.characters.is_empty() {
+                let object = cleonpdf_fonts::invisible::add(doc, &layer.characters).map_err(EditError::Invalid)?;
+                cleonpdf_edit::add_page_font(doc, *page, &font, object)?;
+            }
+            cleonpdf_edit::stamp(doc, *page, "OCR", layer.content)?;
         }
         Edit::EditPageImage { page, index, change } => {
             let img = cleonpdf_edit::page_images(doc, *page)?

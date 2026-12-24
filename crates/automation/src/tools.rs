@@ -113,6 +113,11 @@ impl T {
     }
 }
 
+/// The codes `ocr_recognize` and the other text recognition tools take as `language`.
+fn ocr_languages() -> Vec<&'static str> {
+    cleonpdf_engine::ocr::LANGUAGES.iter().map(|l| l.code).collect()
+}
+
 /// Every tool, in a stable order.
 pub fn tools() -> Vec<ToolDef> {
     let save_out = json!({ "type": "string", "description": "File to write. Omit to open the result as a new unsaved document instead." });
@@ -127,7 +132,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "ppi": {"type":"number","minimum":9,"maximum":1600},
                 "quality": {"type":"integer","minimum":1,"maximum":100},
                 "dpi": {"type":"number","minimum":72,"maximum":600},
-                "language": {"type":"string"}, "skip_text_pages": {"type":"boolean"},
+                "language": {"type":"string","enum": ocr_languages()}, "skip_text_pages": {"type":"boolean"},
                 "deskew": {"type":"boolean"}, "auto_rotate": {"type":"boolean"}, "rotate_pages": {"type":"boolean"}
             }), &["paths","out_dir","steps"])),
         t("doc_open", "Open a PDF", "Open a PDF file and return its document id, page count and whether it can be edited.")
@@ -1107,7 +1112,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "doc": doc(),
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
-                    "language": { "type": "string", "enum": ["en"], "description": "Document language (default en)." },
+                    "language": { "type": "string", "enum": ocr_languages(), "description": "The language the pages are written in (default en; ocr_status lists their names). It settles doubtful letters, so choose it." },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true). false also reads pictures on such pages, without adding their text again." },
                     "deskew": { "type": "boolean", "description": "Straighten a page scanned at a slant before reading it (default true). The page image is not changed." },
                     "auto_rotate": { "type": "boolean", "description": "Turn a page scanned sideways or upside down upright before reading it (default true). The page image is not changed." },
@@ -1122,7 +1127,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": ["en"] },
+                    "language": { "type": "string", "enum": ocr_languages(), "description": "The language the pages are written in (default en); see ocr_recognize." },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true); see ocr_recognize." },
                     "deskew": { "type": "boolean", "description": "Straighten slanted pages before reading them (default true); see ocr_recognize." },
                     "auto_rotate": { "type": "boolean", "description": "Turn sideways or upside-down pages upright before reading them (default true); see ocr_recognize." },

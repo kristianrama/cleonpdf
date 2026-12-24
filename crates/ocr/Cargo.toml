@@ -1,6 +1,6 @@
 [package]
 name = "cleonpdf-ocr"
-description = "Scan & OCR: recognise text in page images (ocrs) and write it as an invisible, searchable text layer"
+description = "Scan & OCR: recognise text in page images (PP-OCR models) and write it as an invisible, searchable text layer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,6 @@ workspace = true
 
 [dependencies]
 cleonpdf-fonts = { workspace = true }
-ocrs = { version = "0.13.1", default-features = false, features = ["rten"] }
-rten = { version = "0.26.0", default-features = false, features = ["rten_format"] }
+rten = { version = "0.26.0", default-features = false, features = ["onnx_format"] }
+rten-tensor = { version = "0.26.0", default-features = false }
 thiserror.workspace = true

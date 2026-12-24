@@ -350,6 +350,32 @@ fn place_tagged(doc: &mut Document, page: &cleonpdf_model::Page, tag: &str, cont
     Ok(())
 }
 
+/// A page's own `/Resources` and the fonts in them.
+fn page_fonts(doc: &Document, page: usize) -> Result<(cleonpdf_model::Page, Dict, Dict), EditError> {
+    let p = page_list(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    Ok((p, res, fonts))
+}
+
+/// A name for a new font on a page (0-based): `prefix` and the first number the page doesn't use.
+pub fn free_font_name(doc: &Document, page: usize, prefix: &str) -> Result<String, EditError> {
+    let (_, _, fonts) = page_fonts(doc, page)?;
+    // One more name than there are fonts: at least one is free.
+    let mut names = (0..=fonts.len()).map(|i| format!("{prefix}{i}"));
+    names.find(|n| !fonts.contains(n.as_bytes())).ok_or_else(|| EditError::Invalid("the page has too many fonts".into()))
+}
+
+/// Make `font` available to a page's content (0-based) as `/name`. The page gets its own copy of the
+/// resources, so pages that share them are not touched.
+pub fn add_page_font(doc: &mut Document, page: usize, name: &str, font: Object) -> Result<(), EditError> {
+    let (p, mut res, mut fonts) = page_fonts(doc, page)?;
+    fonts.set(name.as_bytes().to_vec(), font);
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(())
+}
+
 /// Draw `content` on top of a page (0-based) as permanent page content, with standard Helvetica
 /// available as `/PCHelv`. The stream is tagged `tag` (not a mark kind, so Remove never takes
 /// it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.

@@ -259,17 +259,17 @@ update the numbers.
   (`AGENTS.md` §4).
 - **Estimate:** 45–80 h (≈ 0.2–0.4 h per issue). **Doc:** this file.
 
-### 7. OCR reads only unaccented Latin
+### 7. OCR reads only the Latin alphabet
 
-- **Missing:** every other script and accented Latin; editable-text output; straightening
+- **Missing:** every other script; editable-text output; straightening
   the page image itself (a slanted page is straightened for reading only, 2026-12-22; a sideways
   or upside-down one is read and rotated upright, 2026-12-23), despeckle, background and camera
   clean-up; MRC compression; pluggable engines; OCR in the browser; scanner input.
-- **Evidence:** `ocr.ocr-languages` partial ("the models read only the Latin alphabet without
-  accents"); 19 of 26 OCR features planned; [#744](https://github.com/storytold/pdfcraft/issues/744)
-  (Dutch). Acrobat ships on-device recognition for dozens of languages.
+- **Evidence:** `ocr.ocr-languages` partial (23 languages in the Latin alphabet since 2026-12-24,
+  Dutch of [#744](https://github.com/storytold/pdfcraft/issues/744) included). Acrobat ships on-device recognition for dozens of languages.
 - **Impact:** scanned documents are a core Pro workflow outside English.
-- **Estimate:** 40–75 h, partly blocked on openly licensed models. **Doc:**
+- **Estimate:** 35–65 h. PaddleOCR publishes openly licensed models (Apache-2.0) for Cyrillic, Greek,
+  CJK, Arabic, Thai and Indic scripts. **Doc:**
   [file-format-parity.md](file-format-parity.md).
 
 ### 8. Office export weak, Office import absent
