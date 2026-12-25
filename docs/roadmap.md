@@ -1,6 +1,6 @@
 # CleonPDF roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (0.5.0 prepared: Recognize Text reads 34 languages, with accents, Cyrillic, Japanese, Chinese and Korean, and slanted, sideways and upside-down scans; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-25 · **Change:** minor (0.5.1 prepared: every document reopens where it was left; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Forward-looking: the milestones, the current focus and what comes next. The parity numbers behind
 it are in [target-app-parity.md](target-app-parity.md), the ranked work list in [gaps.md](gaps.md),
@@ -38,10 +38,10 @@ the shared rule, encryption and Office→PDF are sub-cases and Word export is lo
 
 In order. Each item names its entry in [gaps.md](gaps.md).
 
-**The owner's plan of 2026-12-21 is done:** 0.4.5 is released, and **0.5.0 is prepared** (branch
-`chore/release-0.5.0`), whose scope was OCR in the major languages (gap 7: accents, Cyrillic, CJK,
-deskew and rotation). Before 0.5.0 is published: try Recognize Text on real scans, which were not
-available where it was made. Left from 0.4, in gap 3: tate-chu-yoko, hanging punctuation, formatting
+**The owner's plan of 2026-12-21 is done:** 0.4.5 and 0.5.0 are released; the scope of 0.5.0
+was OCR in the major languages (gap 7: accents, Cyrillic, CJK, Greek, deskew and rotation).
+**0.5.1 is prepared:** every document reopens where it was left. Recognize Text has still not been
+tried on real scans. Left from 0.4, in gap 3: tate-chu-yoko, hanging punctuation, formatting
 part of an Arabic paragraph, Hebrew and Arabic in one paragraph, formatting in vertical text; in
 gap 5, the web's Chinese face (it waits on the owner's reading of the face's licence and a sans Hans
 face in craft-fonts). The next version's scope is the owner's to choose; the longer-term order is:
