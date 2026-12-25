@@ -286,6 +286,15 @@ pub struct RasterMemory {
     pub pending_requests: usize,
 }
 
+/// How a restored place was last drawn. Another viewport size or zoom draws it again; another
+/// scroll offset means the reader has moved.
+#[derive(Clone, Copy)]
+struct Applied {
+    viewport: Vec2,
+    zoom: f32,
+    offset: Vec2,
+}
+
 pub struct DocView {
     pub id: DocId,
     pub zoom: f32,
@@ -374,6 +383,11 @@ pub struct DocView {
     viewport_screen: Rect,
     /// Pending zoom anchor: page, fractional position (also in gutters), and viewport offset.
     zoom_anchor: Option<(usize, f32, f32, Vec2)>,
+    /// The point of a page at the viewport's top-left corner, as last drawn: page and fractions.
+    place: Option<(usize, f32, f32)>,
+    /// The place the reader left the document at, until they move: the window may still change
+    /// size while it opens, and each time this puts the same point back in its corner.
+    restoring: Option<(crate::reading::ReadingPosition, Option<Applied>)>,
     /// The page view has been shown, so its scroll offset in egui's memory is this document's.
     shown: bool,
     /// Turns wheel input into page turns in single-page view.
@@ -643,6 +657,8 @@ impl DocView {
             screen_xforms: Vec::new(),
             viewport_screen: Rect::NOTHING,
             zoom_anchor: None,
+            place: None,
+            restoring: None,
             shown: false,
             wheel: Default::default(),
             precise_scroll_until: 0.0,
@@ -714,6 +730,12 @@ impl DocView {
         self.goto = None;
         self.goto_point = None;
         self.zoom_anchor = None;
+        // Pages may have moved under a restored place that was already drawn. One still to be
+        // shown stays, within the pages there are.
+        self.restoring = self.restoring.take().filter(|(_, applied)| applied.is_none()).map(|(mut at, _)| {
+            (at.page, at.current) = (at.page.min(last), at.current.min(last));
+            (at, None)
+        });
         self.flash = None;
         // A thumbnail drag holds page indexes from before the change.
         self.panel_drag = None;
@@ -735,6 +757,10 @@ impl DocView {
         fresh.grid_zoom = self.grid_zoom;
         // Same document id, so the scroll offset egui keeps for it is still this document's.
         fresh.shown = self.shown;
+        fresh.place = self.place;
+        fresh.continuous = self.continuous;
+        // Also a place still to be shown: a file can be rewritten behind another tab.
+        fresh.restoring = self.restoring;
         fresh.highlight_fields = self.highlight_fields;
         fresh.notice_dismissed = self.notice_dismissed;
         fresh.cover = self.cover;
@@ -749,6 +775,51 @@ impl DocView {
         *self = fresh;
         // Marks the kept images out of date and clamps the page to the new page count.
         self.document_changed(info);
+    }
+
+    /// Where the reader is, to come back to. `None` while the document has not been shown.
+    pub fn reading_position(&self) -> Option<crate::reading::ReadingPosition> {
+        let (page, x, y) = match (self.goto, &self.restoring) {
+            // About to go somewhere, perhaps in a tab that is not showing.
+            (Some((page, y)), _) => (page, self.place.map_or(0.0, |(_, x, _)| x), y),
+            (None, Some((at, _))) => return Some(*at),
+            (None, None) => self.place?,
+        };
+        Some(crate::reading::ReadingPosition {
+            current: self.current,
+            page,
+            x,
+            y,
+            zoom: self.zoom,
+            fit: self.fit,
+            layout: self.layout,
+            continuous: self.continuous,
+            cover: self.cover,
+            rotation: self.rotation,
+        })
+    }
+
+    /// Show the document exactly where the reader left it. A file that has fewer pages now shows
+    /// its last one.
+    pub fn restore_position(&mut self, mut at: crate::reading::ReadingPosition) {
+        let last = self.page_count.saturating_sub(1);
+        if at.page > last {
+            (at.page, at.y) = (last, 0.0);
+        }
+        at.current = at.current.min(last);
+        (self.zoom, self.fit, self.rotation) = (at.zoom, at.fit, at.rotation);
+        (self.layout, self.continuous, self.cover) = (at.layout, at.continuous, at.cover);
+        self.current = at.current;
+        self.page_input = (at.current + 1).to_string();
+        self.goto = None;
+        self.goto_point = None;
+        self.zoom_anchor = None;
+        self.restoring = Some((at, None));
+    }
+
+    /// Whether the document opened where the reader left it (and they have not moved since).
+    pub fn has_restored_position(&self) -> bool {
+        self.restoring.is_some()
     }
 
     /// Pages an organize command acts on: the selection, or the current page.
@@ -2120,6 +2191,12 @@ pub fn document_area(app: &mut CleonPdfApp, index: usize, ui: &mut egui::Ui) {
     view.viewport_h = avail.height();
     let old_zoom = view.zoom;
     view.fit_zoom(info);
+    // The place the reader left the document at, drawn now or again after a change of size.
+    let restore = view.restoring.filter(|(_, a)| a.is_none_or(|a| a.viewport != avail.size() || a.zoom != view.zoom));
+    let restore = restore.map(|(at, _)| (at.page, at.x, at.y, Vec2::ZERO));
+    if view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() {
+        view.zoom_anchor = restore;
+    }
     if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (view.zoom - old_zoom).abs() > 1e-4 {
         let prev_viewport = view.viewport_screen;
         let top_y = prev_viewport.min.y;
@@ -2277,6 +2354,11 @@ pub fn document_area(app: &mut CleonPdfApp, index: usize, ui: &mut egui::Ui) {
     // where an earlier session left another document.
     if !std::mem::replace(&mut view.shown, true) {
         scroll = scroll.scroll_offset(Vec2::ZERO);
+    }
+    // Going anywhere else ends the restored place.
+    let turned = !view.continuous && view.restoring.is_some_and(|(at, _)| at.current != view.current);
+    if view.goto.is_some() || view.goto_point.is_some() || view.zoom_anchor != restore || turned {
+        view.restoring = None;
     }
     if let Some((page, fx, fy, rel)) = view.zoom_anchor.take() {
         let r = rects[page.min(rects.len() - 1)];
@@ -3185,6 +3267,26 @@ pub fn document_area(app: &mut CleonPdfApp, index: usize, ui: &mut egui::Ui) {
     view.last_scroll = scroll_offset;
     let pan_held = now_settle < view.pan_hold_until;
     let (mut wanted, visible_now) = out.inner;
+    // Where the reader is now: the point in the corner, measured on the nearest page. From the
+    // layout, not from the pixels the pages were snapped to, so coming back never drifts.
+    let corner = pos2(scroll_offset.x, scroll_offset.y + y_shift);
+    let nearest = visible_now
+        .iter()
+        .filter_map(|&i| Some((i, *rects.get(i)?)))
+        .min_by(|(_, a), (_, b)| a.distance_sq_to_pos(corner).total_cmp(&b.distance_sq_to_pos(corner)));
+    if let Some((page, r)) = nearest
+        && r.is_positive()
+    {
+        view.place = Some((page, (corner.x - r.left()) / r.width(), (corner.y - r.top()) / r.height()));
+    }
+    if let Some((_, applied)) = &mut view.restoring {
+        let same = applied.filter(|a| a.viewport == avail.size() && a.zoom == view.zoom);
+        match same {
+            Some(a) if (a.offset - scroll_offset).length() > 0.5 => view.restoring = None,
+            Some(_) => {}
+            None => *applied = Some(Applied { viewport: avail.size(), zoom: view.zoom, offset: scroll_offset }),
+        }
+    }
     let cur = view.current;
     wanted.sort_by_key(|w| (!visible_now.contains(&w.0), w.0.abs_diff(cur), w.3.is_some()));
     // Tiles of far-away pages are useless: free them. Tiles of other zooms stay only while a

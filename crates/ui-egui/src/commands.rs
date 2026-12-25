@@ -156,7 +156,11 @@ impl CleonPdfApp {
                 None => self.notify_tr("No recent files"),
             },
             "file.clear_recent" if self.recent.is_empty() => self.notify_tr("No recent files"),
-            "file.clear_recent" => self.recent.clear(),
+            "file.clear_recent" => {
+                self.recent.clear();
+                #[cfg(not(target_arch = "wasm32"))]
+                self.forget_places();
+            }
             "file.pin_folder" => self.pin_folder_dialog(),
             "page.combine" => self.open_combine_tab(),
             "file.save" => {

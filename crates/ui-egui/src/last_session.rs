@@ -1,6 +1,7 @@
 //! Reopen the files from the last session (Preferences ▸ Documents and view, #442): which files
-//! were open when CleonPDF last closed, the page each showed and the active tab. Local only, like
-//! the recent-files list, and kept only while the preference is on.
+//! were open when CleonPDF last closed and the active tab. Local only, like the recent-files list,
+//! and kept only while the preference is on, as it is by default. Where the reader was in each file
+//! is [`crate::reading`]'s to remember; the page here is for settings saved before it existed.
 
 use serde::Serialize;
 
@@ -10,7 +11,7 @@ use crate::CleonPdfApp;
 pub const MAX_FILES: usize = 64;
 
 /// The files open when CleonPDF last closed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct LastSession {
     pub files: Vec<SessionFile>,
     /// The path of the tab that was active.
@@ -18,7 +19,7 @@ pub struct LastSession {
 }
 
 /// One open file and where the reader was in it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct SessionFile {
     /// Absolute, so a file opened from the command line by a relative path is found again.
     pub path: String,
@@ -52,7 +53,7 @@ impl LastSession {
 /// `path` made absolute against the current directory, without resolving links (and without
 /// Windows' `\\?\` prefix, which `canonicalize` adds).
 #[cfg(not(target_arch = "wasm32"))]
-fn absolute(path: &str) -> String {
+pub(crate) fn absolute(path: &str) -> String {
     std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
@@ -71,11 +72,12 @@ impl CleonPdfApp {
         LastSession::default()
     }
 
-    /// What to save as the last session: the files open when the quit began, once the app is
-    /// really quitting (unsaved tabs close one by one before that), else the files open now.
+    /// What to save as the last session: the files open when the quit began, while it goes
+    /// through the unsaved tabs (they close one by one) and once the app is really quitting,
+    /// else the files open now.
     pub(crate) fn session_to_save(&self) -> LastSession {
         match &self.quit_session {
-            Some(s) if self.allow_quit => s.clone(),
+            Some(s) if self.allow_quit || self.close_request == Some(crate::CloseRequest::Quit) => s.clone(),
             _ => self.open_session(),
         }
     }
@@ -87,13 +89,13 @@ impl CleonPdfApp {
         }
     }
 
-    /// The quit was cancelled: what is open from now on is the session again.
+    /// The quit was cancelled, or a new one begins: what is open now is the session again.
     pub(crate) fn forget_quit_session(&mut self) {
         self.quit_session = None;
     }
 
-    /// At startup, with the preference on: reopen the last session's files at the pages they
-    /// showed and bring its active tab forward. Files that are gone are skipped, and so are
+    /// At startup, with the preference on: reopen the last session's files where the
+    /// reader left them and bring its active tab forward. Files that are gone are skipped, and so are
     /// `skip` (files the app is about to open anyway, e.g. from the command line) and documents
     /// the Recovery dialog offers, so neither opens twice.
     ///
@@ -102,7 +104,11 @@ impl CleonPdfApp {
     pub fn reopen_last_files(&mut self, skip: &[String]) {
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.reopen_last_session {
+        if self.reopen_last_session && !last.files.is_empty() {
+            if self.reopening_is_unsafe() {
+                log::warn!("the last starts ended early: the files that were open stay closed this time");
+                return;
+            }
             let skip: Vec<String> =
                 skip.iter().map(|p| absolute(p)).chain(self.recoverable.iter().filter_map(|m| m.path.as_deref().map(absolute))).collect();
             let mut active = None;
@@ -122,7 +128,9 @@ impl CleonPdfApp {
                 if self.views.len() > before
                     && let Some(view) = self.views.last_mut()
                 {
-                    view.go_to_page(f.page);
+                    if f.page > 0 && !view.has_restored_position() {
+                        view.go_to_page(f.page);
+                    }
                     if last.active.as_ref() == Some(&f.path) {
                         active = Some(self.views.len() - 1);
                     }

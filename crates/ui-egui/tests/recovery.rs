@@ -93,6 +93,43 @@ fn a_crashed_session_is_offered_and_recovered_unsaved() {
 }
 
 #[test]
+fn recovered_work_comes_back_where_the_reader_was() {
+    let s = store("place");
+    let places = s.dir().with_extension("reading.json");
+    let start = |s: RecoveryStore, open: bool| {
+        let places = places.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
+            let mut app = CleonPdfApp::new();
+            app.set_option("language", "en").unwrap();
+            app.enable_reading_memory(places);
+            app.enable_recovery(s);
+            if open {
+                app.open_bytes("work.pdf", Some("/docs/work.pdf".into()), fixture(6)).unwrap();
+            }
+            app
+        });
+        h.run_steps(4);
+        h
+    };
+    let mut h = start(s.clone(), true);
+    assert!(h.state_mut().apply_edit(Edit::RotatePages { pages: vec![5], degrees: 90 }));
+    h.state_mut().views[0].set_zoom(5.0);
+    h.state_mut().views[0].goto = Some((3, 0.4));
+    h.run_steps(90);
+    let left = h.state().views[0].reading_position().unwrap();
+    assert!(left.page == 3 && left.y > 0.3, "{left:?}");
+    h.state_mut().autosave_now();
+    // Written and let go of; the recovery entry stays, as after a crash.
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    let mut h = start(s, false);
+    h.get_by_label("Recover").click();
+    support::wait_until(&mut h, "recovered document", |app| app.views.len() == 1);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].reading_position(), Some(left));
+}
+
+#[test]
 fn discarding_removes_the_autosaves() {
     let s = store("discard");
     crashed_session(&s, fixture(2), None, None);

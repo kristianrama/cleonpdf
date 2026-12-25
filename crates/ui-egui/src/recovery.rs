@@ -246,6 +246,11 @@ impl CleonPdfApp {
         let Some(id) = self.views.last().map(|v| v.id) else { return };
         self.session.mark_recovered(id, meta.path.clone());
         self.recovery_keys.insert(id, meta.key.clone());
+        // Recovered work comes back where the reader was in it, too.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = &meta.path {
+            self.restore_place(self.views.len().saturating_sub(1), path);
+        }
         // A snapshot recovered without readable metadata gets a fresh sidecar now, so the
         // damaged one doesn't linger until the next autosave (or forever, if none comes).
         if let Some(store) = &self.recovery {
