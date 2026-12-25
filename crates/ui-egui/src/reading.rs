@@ -124,6 +124,8 @@ mod store {
     /// The file holds a few hundred short entries; anything much larger is not ours.
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+    /// How long a start waits for the CleonPDF before it to let go of the places.
+    const CLOSING: Duration = Duration::from_millis(500);
     /// How much of each end of a file its [`FileMark`] covers.
     const MARKED: usize = 64 * 1024;
     /// How many entries of a folder are looked at for a renamed file.
@@ -313,6 +315,19 @@ mod store {
         }
     }
 
+    /// [`lock`], waiting a moment for a CleonPDF that is just closing: started again right after
+    /// quitting, it must not take the one going away for another window and open nothing.
+    fn lock_at_start(file: &Path) -> Option<Option<File>> {
+        let end = std::time::Instant::now() + CLOSING;
+        loop {
+            let held = lock(file);
+            if held.is_some() || std::time::Instant::now() >= end {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Write updates until the app lets go of its end. The lock goes with the thread.
     fn write_updates(file: &Path, mut held: Option<Option<File>>, updates: &Receiver<Update>) {
         let mut failing = false;
@@ -469,7 +484,7 @@ mod store {
         /// `file` holds is newer than the settings. When another CleonPDF window is running, its
         /// files are not opened a second time here.
         pub fn enable_reading_memory(&mut self, file: PathBuf) {
-            let held = lock(&file);
+            let held = lock_at_start(&file);
             let saved = Saved::load(&file);
             if held.is_none() {
                 self.last_session = LastSession::default();
@@ -723,6 +738,24 @@ mod store {
             first.finish_reading_memory();
             second.reading.send_and_wait(Some(Some(files("/b.pdf"))));
             assert_eq!(Saved::load(&dir.file()).session, Some(files("/b.pdf")));
+        }
+
+        /// Quit and start again at once: the old one may hold the lock a little longer.
+        #[test]
+        fn a_start_waits_for_the_cleonpdf_that_is_closing() {
+            let dir = Dir::new("closing");
+            let session = LastSession { files: vec![crate::last_session::SessionFile { path: "/a.pdf".into(), page: 0 }], active: None };
+            Saved { session: Some(session.clone()), ..Default::default() }.save(&dir.file()).unwrap();
+            let closing = lock(&dir.file()).unwrap();
+            assert!(closing.is_some() && lock(&dir.file()).is_none());
+            let ends = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(closing);
+            });
+            let mut app = CleonPdfApp::new();
+            app.enable_reading_memory(dir.file());
+            ends.join().unwrap();
+            assert_eq!(app.last_session, session);
         }
 
         #[test]

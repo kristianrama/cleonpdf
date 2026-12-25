@@ -976,7 +976,8 @@ fn a_renamed_file_opens_where_it_was_left() {
     *other.last_mut().unwrap() = b' ';
     std::fs::write(dir.0.join("a decoy.pdf"), other).unwrap();
     let mut h = reading_app(&dir, WINDOW, |_| {});
-    assert_eq!(open_paths(h.state())[1], renamed.to_string_lossy());
+    // macOS gives the path without the symbolic link the temporary folder is behind.
+    assert_eq!(std::fs::canonicalize(&open_paths(h.state())[1]).unwrap(), std::fs::canonicalize(&renamed).unwrap());
     assert_both_came_back(&mut h, left);
 }
 
