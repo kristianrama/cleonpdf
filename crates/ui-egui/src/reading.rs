@@ -551,15 +551,17 @@ mod store {
         #[test]
         fn clearing_the_recent_files_clears_the_places() {
             let dir = Dir::new("clear");
-            Saved { places: vec![("/a.pdf".into(), place(1)), ("/b.pdf".into(), place(2))], ..Default::default() }.save(&dir.file()).unwrap();
+            // Windows adds the drive to these.
+            let (a, b) = (absolute("/a.pdf"), absolute("/b.pdf"));
+            Saved { places: vec![(a.clone(), place(1)), (b.clone(), place(2))], ..Default::default() }.save(&dir.file()).unwrap();
             let mut app = CleonPdfApp::new();
             app.enable_reading_memory(dir.file());
-            app.forget_place("/a.pdf");
-            assert_eq!((app.reading.find(&absolute("/a.pdf")), app.reading.find("/b.pdf")), (None, Some(place(2))));
+            app.forget_place(&a);
+            assert_eq!((app.reading.find(&a), app.reading.find(&b)), (None, Some(place(2))));
             app.reading.send_and_wait(None);
-            assert_eq!(Saved::load(&dir.file()).places, [("/b.pdf".to_string(), place(2))]);
+            assert_eq!(Saved::load(&dir.file()).places, [(b.clone(), place(2))]);
             app.forget_places();
-            assert_eq!(app.reading.find("/b.pdf"), None);
+            assert_eq!(app.reading.find(&b), None);
             app.reading.send_and_wait(None);
             assert!(Saved::load(&dir.file()).places.is_empty());
         }
