@@ -1641,6 +1641,7 @@
 	Copy or cut pages first	請先複製或剪下頁面
 	Couldn't save {name}: {e}	無法儲存{name}：{e}
 	Saved {name}	已儲存{name}
+	Saving {name}…	正在儲存 {name}…
 	Saved, but reopening failed: {e}	已儲存，但重新開啟失敗：{e}
 	Downloaded {name}	已下載{name}
 	Couldn't download {name}: {e}	無法下載{name}：{e}

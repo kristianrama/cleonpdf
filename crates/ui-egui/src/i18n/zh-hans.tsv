@@ -1698,6 +1698,7 @@
 	Copy or cut pages first	请先复制或剪切页面
 	Couldn't save {name}: {e}	无法保存{name}：{e}
 	Saved {name}	已保存{name}
+	Saving {name}…	正在保存 {name}…
 	Saved, but reopening failed: {e}	已保存，但重新打开失败：{e}
 	Downloaded {name}	已下载{name}
 	Couldn't download {name}: {e}	无法下载{name}：{e}

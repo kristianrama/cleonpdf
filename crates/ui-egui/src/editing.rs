@@ -2,8 +2,6 @@
 //! "save changes?" prompt when closing a tab or quitting with unsaved edits.
 
 use cleonpdf_engine::Edit;
-#[cfg(not(target_arch = "wasm32"))]
-use cleonpdf_engine::SaveError;
 use cleonpdf_platform::staging::{StagingName, create_staging, staging_suffixes};
 
 use crate::CleonPdfApp;
@@ -524,7 +522,7 @@ impl CleonPdfApp {
 
     /// When the preference is on, bake Fill & Sign marks before the bytes are written.
     /// Returns false when the document is not allowed to change (nothing is written).
-    fn flatten_fill_sign_for_save(&mut self, id: cleonpdf_engine::DocId) -> bool {
+    pub(crate) fn flatten_fill_sign_for_save(&mut self, id: cleonpdf_engine::DocId) -> bool {
         if !self.flatten_fill_sign_on_save {
             return true;
         }
@@ -565,13 +563,13 @@ impl CleonPdfApp {
 
     /// Save the document shown in tab `index`. Returns `true` if it was written now. When it has
     /// to ask where (a new document, or Save As) it returns `false` and saves on a later frame,
-    /// once the user has chosen.
+    /// once the user has chosen; so it does for a large file, which is written in the background.
     pub fn save_view(&mut self, index: usize, target: SaveTarget) -> bool {
         self.save_then(index, target, |_| {})
     }
 
     /// [`Self::save_view`], then `after` once the document is written: now, or on a later frame
-    /// when the user had to choose where. `after` never runs when the save fails or is cancelled.
+    /// when the user had to choose where or the file is large. `after` never runs when the save fails or is cancelled.
     pub(crate) fn save_then(&mut self, index: usize, target: SaveTarget, after: impl FnOnce(&mut Self) + Send + 'static) -> bool {
         // What's typed in a field is part of what's saved (#166).
         if let Some(id) = self.views.get(index).map(|v| v.id)
@@ -594,18 +592,12 @@ impl CleonPdfApp {
                     let dialog = rfd::AsyncFileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(name);
                     // The bytes are taken once the user has chosen, so edits made meanwhile are saved too.
                     self.ask_one(crate::pickers::Ask::Save(dialog), None, move |app, dest| {
-                        if app.save_doc_to(id, &dest.to_string_lossy()) {
-                            after(app);
-                        }
+                        app.save_doc_to(id, &dest.to_string_lossy(), Box::new(after));
                     });
                     return false;
                 }
             };
-            let saved = self.save_doc_to(id, &destination);
-            if saved {
-                after(self);
-            }
-            saved
+            self.save_doc_to(id, &destination, Box::new(after))
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -654,60 +646,18 @@ impl CleonPdfApp {
         }
     }
 
-    /// Write document `id` to `dest` and make it the document's file. Returns `true` if written.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn save_doc_to(&mut self, id: cleonpdf_engine::DocId, dest: &str) -> bool {
-        // Save As answers on a later frame: commit what was typed meanwhile, too (#166), even
-        // if another tab is active by then.
-        if !self.commit_typing_in(id) || !self.flatten_fill_sign_for_save(id) {
-            return false;
-        }
-        let Some(name) = self.session.get(id).map(|d| d.name.clone()) else {
-            self.notify_tr("The document was closed before it could be saved.");
-            return false;
-        };
-        let saved = self.session.save(id, false, Some(dest.to_string()), |bytes| write_atomically(dest, bytes));
-        if !matches!(saved, Err(SaveError::NotMade(_) | SaveError::NotWritten(_))) {
-            // Our own write is not a change on disk to reload (#431).
-            self.watch.known_now(id, dest);
-        }
-        if saved.is_err()
-            && let Some(doc) = self.session.get(id)
-            && let Some(view) = self.views.iter_mut().find(|v| v.id == id)
-        {
-            // Saving let go of the renderer: ask the new one for the pages.
-            view.document_changed(&doc.info);
-        }
-        match saved {
-            Ok(_) => {
-                self.forget_recovery(id);
-                if let Some(doc) = self.session.get(id)
-                    && let Some(view) = self.views.iter_mut().find(|v| v.id == id)
-                {
-                    view.document_changed(&doc.info);
-                    // Saving over a version that changed on disk keeps this one: nothing to ask.
-                    view.disk_changed = false;
-                }
-                self.notify_fmt("Saved {name}", &[("name", &short_name(dest))]);
-                true
-            }
-            Err(SaveError::NotMade(e)) => {
-                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-                false
-            }
-            Err(SaveError::NotWritten(e)) => {
-                self.notify_fmt("Couldn't save {name}: {e}", &[("name", dest), ("e", &e.to_string())]);
-                false
-            }
-            Err(SaveError::NotReopened(e)) => {
-                self.notify_fmt("Saved, but reopening failed: {e}", &[("e", &e.to_string())]);
-                false
-            }
-        }
-    }
-
     /// Close a tab, asking first if it has unsaved changes.
     pub fn request_close_tab(&mut self, index: usize) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let index = {
+            // Being saved: once it is, there is nothing to ask. Other tabs may close meanwhile.
+            let Some(id) = self.views.get(index).map(|v| v.id) else { return };
+            if self.session.is_saving(id) {
+                self.wait_for_saves();
+            }
+            let Some(index) = self.views.iter().position(|v| v.id == id) else { return };
+            index
+        };
         // Text typed into a field counts as an unsaved change.
         if self.has_unsaved_work(index)
             && let Some(id) = self.views.get(index).map(|v| v.id)
@@ -720,6 +670,8 @@ impl CleonPdfApp {
 
     /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
     pub fn close_all(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.wait_for_saves();
         for i in (0..self.views.len()).rev() {
             if !self.has_unsaved_work(i) {
                 self.close_tab(i);
@@ -822,6 +774,8 @@ impl CleonPdfApp {
     /// Returns false while the existing save/discard/cancel prompt needs a decision.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
         self.begin_quit();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.wait_for_saves();
         if self.first_dirty().is_some() {
             self.close_request = Some(CloseRequest::Quit);
             ctx.request_repaint();
@@ -858,6 +812,9 @@ impl CleonPdfApp {
             return;
         }
         self.begin_quit();
+        // A file being written is written whole before the window goes.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.wait_for_saves();
         // `first_dirty` counts text typed into a field as an unsaved change.
         if !self.allow_quit && self.first_dirty().is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -955,15 +912,27 @@ fn write_atomically_syncing(
     sync_all: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::Write;
+    replace_file(path, |dir, name| create_staging(dir, name, StagingName::TagThenSuffix, suffixes), |f| f.write_all(bytes), sync_all)
+}
+
+/// Replace the file at `path`: `stage` makes a file beside it (given its folder and name), `fill`
+/// writes to it, and it takes the place of the original once it is on the disk. A failure leaves
+/// the original as it was and nothing beside it.
+pub(crate) fn replace_file(
+    path: &str,
+    stage: impl FnOnce(&std::path::Path, &str) -> std::io::Result<(std::path::PathBuf, std::fs::File)>,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    sync_all: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let target = std::path::Path::new(path);
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("save");
-    let (tmp, f) = create_staging(dir, name, StagingName::TagThenSuffix, suffixes)?;
+    let (tmp, f) = stage(dir, name)?;
     let result = (|| {
         // Closed at the end of the block, before the rename.
         {
             let mut f = f;
-            f.write_all(bytes)?;
+            fill(&mut f)?;
             sync_staged(&f, sync_all)?;
         }
         std::fs::rename(&tmp, target)
@@ -992,7 +961,7 @@ fn sync_staged(f: &std::fs::File, sync_all: impl FnOnce(&std::fs::File) -> std::
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn short_name(path: &str) -> String {
+pub(crate) fn short_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 

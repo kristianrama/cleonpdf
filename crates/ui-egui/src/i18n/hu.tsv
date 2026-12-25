@@ -1643,6 +1643,7 @@
 	Copy or cut pages first	Előbb másolj vagy vágj ki oldalakat
 	Couldn't save {name}: {e}	{name} mentése nem sikerült: {e}
 	Saved {name}	{name} mentve
+	Saving {name}…	{name} mentése…
 	Saved, but reopening failed: {e}	Mentve, de az újranyitás nem sikerült: {e}
 	Downloaded {name}	{name} letöltve
 	Couldn't download {name}: {e}	{name} letöltése nem sikerült: {e}

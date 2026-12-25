@@ -1626,6 +1626,7 @@
 	Copy or cut pages first	Önce sayfaları kopyalayın veya kesin
 	Couldn't save {name}: {e}	{name} kaydedilemedi: {e}
 	Saved {name}	{name} kaydedildi
+	Saving {name}…	{name} kaydediliyor…
 	Saved, but reopening failed: {e}	Kaydedildi, ancak yeniden açma başarısız oldu: {e}
 	Downloaded {name}	{name} indirildi
 	Couldn't download {name}: {e}	{name} indirilemedi: {e}

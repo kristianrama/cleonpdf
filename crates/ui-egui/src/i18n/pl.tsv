@@ -1717,6 +1717,7 @@
 	Copy or cut pages first	Najpierw skopiuj lub wytnij strony
 	Couldn't save {name}: {e}	Nie można zapisać {name}: {e}
 	Saved {name}	Zapisano {name}
+	Saving {name}…	Zapisywanie {name}…
 	Saved, but reopening failed: {e}	Zapisano, ale ponowne otwarcie nie powiodło się: {e}
 	Downloaded {name}	Pobrano {name}
 	Couldn't download {name}: {e}	Nie można pobrać {name}: {e}

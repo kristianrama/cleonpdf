@@ -2241,6 +2241,7 @@ comment menu	Edit	Redaguoti
 	Save or revert changes before selecting another tag.	Prieš pasirinkdami kitą žymą įrašykite arba atmeskite pakeitimus.
 	Saved the print-ready PDF to {path}	Spausdinimui parengtas PDF įrašytas į {path}
 	Saved {name}	Įrašyta: {name}
+	Saving {name}…	Įrašoma: {name}…
 	Saved {place}: {before} → {after} (not smaller){detail}	Įrašyta {place}: {before} → {after} (nesumažėjo){detail}
 	Saved {place}: {before} → {after} ({pct}% smaller){detail}	Įrašyta {place}: {before} → {after} (sumažėjo {pct}%){detail}
 	Saved, but reopening failed: {e}	Įrašyta, tačiau nepavyko atverti iš naujo: {e}

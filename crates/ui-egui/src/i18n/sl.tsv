@@ -1566,6 +1566,7 @@
 	Saved measurements.	Shranjene meritve.
 	Saved the print-ready PDF to {path}	Za tisk pripravljen PDF je shranjen v {path}
 	Saved {name}	Shranjeno: {name}
+	Saving {name}…	Shranjevanje {name}…
 	Saved {place}: {before} → {after} ({pct}% smaller){detail}	Shranjeno {place}: {before} → {after} ({pct}% manjše){detail}
 	Saved, but reopening failed: {e}	Shranjeno, vendar ponovno odpiranje ni uspelo: {e}
 	Scale relative to target page	Merilo glede na ciljno stran

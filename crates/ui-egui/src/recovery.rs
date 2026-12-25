@@ -166,18 +166,41 @@ impl CleonPdfApp {
 
     /// Write snapshots of documents changed since the last autosave (called periodically).
     pub fn autosave_now(&mut self) {
-        let Some(store) = self.recovery.clone() else { return };
+        if let Some(write) = self.autosave_job() {
+            write();
+        }
+    }
+
+    /// What writes the snapshots that are due, if any.
+    fn autosave_job(&mut self) -> Option<impl FnOnce() + Send + 'static> {
+        self.finish_autosave();
+        let store = self.recovery.clone()?;
+        let mut due = Vec::new();
         for snap in self.session.autosave_snapshots() {
             let key = self.recovery_keys.entry(snap.doc).or_insert_with(|| format!("{}-{}-{}", now_secs(), std::process::id(), snap.doc.0)).clone();
-            let meta = RecoveryMeta { key, name: snap.name, path: snap.path, saved_at: now_secs(), encrypted: snap.encrypted };
-            if let Err(e) = store.write(&meta, &snap.bytes) {
-                log::warn!("autosave failed: {e}");
+            due.push((RecoveryMeta { key, name: snap.name, path: snap.path, saved_at: now_secs(), encrypted: snap.encrypted }, snap.bytes));
+        }
+        (!due.is_empty()).then_some(move || {
+            for (meta, bytes) in due {
+                if let Err(e) = store.write(&meta, &bytes) {
+                    log::warn!("autosave failed: {e}");
+                }
             }
+        })
+    }
+
+    /// Wait for the snapshots being written: entries are not removed under them.
+    fn finish_autosave(&mut self) {
+        if let Some(writing) = self.autosave.take() {
+            let _ = writing.join();
         }
     }
 
     /// Drop a document's recovery entry (it was saved, discarded or closed).
     pub(crate) fn forget_recovery(&mut self, doc: cleonpdf_engine::DocId) {
+        if self.recovery_keys.contains_key(&doc) {
+            self.finish_autosave();
+        }
         if let (Some(store), Some(key)) = (&self.recovery, self.recovery_keys.remove(&doc)) {
             store.remove(&key);
         }
@@ -188,8 +211,15 @@ impl CleonPdfApp {
         if self.recovery.is_none() {
             return;
         }
-        if now - self.last_autosave >= AUTOSAVE_SECS {
+        if now - self.last_autosave >= AUTOSAVE_SECS && self.autosave.as_ref().is_none_or(|w| w.is_finished()) {
             self.last_autosave = now;
+            // On a thread of its own: a large file takes seconds, every minute, and nobody asked.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(write) = self.autosave_job() {
+                self.autosave =
+                    std::thread::Builder::new().name("autosave".into()).spawn(write).inspect_err(|e| log::warn!("autosave failed: {e}")).ok();
+            }
+            #[cfg(target_arch = "wasm32")]
             self.autosave_now();
         }
     }
@@ -275,6 +305,7 @@ impl CleonPdfApp {
 
     /// Clean shutdown: documents were saved or discarded, so nothing needs recovering.
     pub fn shutdown_recovery(&mut self) {
+        self.finish_autosave();
         if self.first_dirty().is_none()
             && let Some(store) = &self.recovery
         {

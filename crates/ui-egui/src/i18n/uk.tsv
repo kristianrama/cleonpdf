@@ -1722,6 +1722,7 @@
 	Copy or cut pages first	Спочатку скопіюйте або виріжте сторінки
 	Couldn't save {name}: {e}	Не вдалося зберегти {name}: {e}
 	Saved {name}	Збережено {name}
+	Saving {name}…	Збереження {name}…
 	Saved, but reopening failed: {e}	Збережено, але не вдалося відкрити повторно: {e}
 	Downloaded {name}	Завантажено {name}
 	Couldn't download {name}: {e}	Не вдалося завантажити {name}: {e}

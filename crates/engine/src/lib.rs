@@ -248,6 +248,8 @@ pub struct Saved {
     pub bytes: usize,
     /// Whether the edits were appended to the file as it was, rather than all of it rewritten.
     pub incremental: bool,
+    /// Whether the document was read again from the file, so its pages have to be drawn again.
+    pub redraw: bool,
 }
 
 /// How far [`Session::save`] got.
@@ -425,6 +427,10 @@ pub struct Document {
     generation: u64,
     /// The generation last handed out by `autosave_snapshots`.
     snapshot_generation: u64,
+    /// `bytes` are the current state's: not while they are let go of, nor after a failed refresh.
+    bytes_current: bool,
+    /// When the last edit, undo or redo was made, as the working file's `/ModDate` says it.
+    edited_at: Option<String>,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -857,6 +863,32 @@ impl Document {
         self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.cos.bytes().clone())
     }
 
+    /// The bytes to save, when they are at hand and need not be made.
+    fn ready_to_save(&self) -> Option<Arc<Vec<u8>>> {
+        let Some(editor) = self.editor.as_ref() else { return Some(self.bytes.clone()) };
+        if self.must_be_rewritten() {
+            None
+        } else if !editor.cos.is_modified() {
+            Some(editor.cos.bytes().clone())
+        } else {
+            self.bytes_current.then(|| self.bytes.clone())
+        }
+    }
+
+    /// Whether saving rewrites the file even without edits (see [`Session::save_bytes`]).
+    fn must_be_rewritten(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.cos.rebuilt_with_unsettled_generations()) && !self.is_signed()
+    }
+
+    fn reopening(&self) -> Reopening {
+        Reopening {
+            editable: self.editor.is_some(),
+            reopen: self.editor.as_ref().and_then(|e| e.keys.reopen.clone()),
+            render: self.password.clone(),
+            pages: self.info.pages.len(),
+        }
+    }
+
     /// Notes about damage repaired while opening (Document Properties ▸ Advanced, notices).
     pub fn repair_log(&self) -> Vec<String> {
         self.editor.as_ref().map(|e| e.cos.repair_log().to_vec()).unwrap_or_default()
@@ -890,6 +922,40 @@ fn is_placeholder_title(title: &str) -> bool {
     let t = title.trim().to_lowercase();
     let address = !t.contains(char::is_whitespace) && ["about:", "blob:", "data:"].iter().any(|p| t.starts_with(p));
     address || t == "untitled"
+}
+
+/// How the working file is written: as a save would write it, so that saving needs no other.
+fn working_options(edited_at: &Option<String>) -> SaveOptions {
+    SaveOptions { mod_date: edited_at.clone(), ..SaveOptions::default() }
+}
+
+/// What reopening a saved document takes, apart from the document, so another thread can do it.
+struct Reopening {
+    editable: bool,
+    /// The password it is protected with now (the owner password when known, so saving never
+    /// downgrades this session's rights).
+    reopen: Option<String>,
+    render: Option<String>,
+    pages: usize,
+}
+
+impl Reopening {
+    fn open(&self, bytes: &Arc<Vec<u8>>) -> Result<Option<cleonpdf_cos::Document>, EditError> {
+        if !self.editable {
+            return Ok(None);
+        }
+        let cos = cleonpdf_cos::Document::open_with_password(bytes.clone(), self.reopen.as_deref());
+        cos.map(Some).map_err(|e| EditError::Reopen(e.to_string()))
+    }
+
+    /// Open `bytes` both for editing and for viewing.
+    fn run(&self, bytes: &Arc<Vec<u8>>) -> Result<Option<cleonpdf_cos::Document>, EditError> {
+        let cos = self.open(bytes)?;
+        if cos.is_some() {
+            cleonpdf_render::check_pages(bytes.clone(), self.render.as_deref(), self.pages).map_err(|e| EditError::Reopen(e.to_string()))?;
+        }
+        Ok(cos)
+    }
 }
 
 /// What is displayed: the working file, plus (in memory only, never saved) the appearances
@@ -2868,6 +2934,28 @@ pub struct Session {
     date_format: Option<String>,
     /// Preferences ▸ Date format ▸ Language, when not following the interface language.
     date_language: Option<String>,
+    /// Saves being written on their own threads ([`Session::start_save`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    saves: Vec<SaveTask>,
+    /// Saves that ended since [`Session::finished_saves`] was last asked.
+    #[cfg(not(target_arch = "wasm32"))]
+    saves_done: Vec<(DocId, SaveOutcome)>,
+}
+
+/// How a save made by [`Session::start_save`] ended.
+#[cfg(not(target_arch = "wasm32"))]
+pub type SaveOutcome = Result<Saved, SaveError<std::io::Error>>;
+
+/// What the thread hands back: the saved file, opened (`None` for a document that can't be edited).
+#[cfg(not(target_arch = "wasm32"))]
+type Written = Result<Option<cleonpdf_cos::Document>, SaveError<std::io::Error>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SaveTask {
+    doc: DocId,
+    path: String,
+    bytes: Arc<Vec<u8>>,
+    done: std::sync::mpsc::Receiver<Written>,
 }
 
 /// Immutable session state needed while a document is prepared away from its owning thread.
@@ -3452,6 +3540,8 @@ impl Session {
             dirty: false,
             generation: 0,
             snapshot_generation: 0,
+            bytes_current: false,
+            edited_at: None,
             read_only_reason,
             form: Arc::new(form),
             marks,
@@ -3472,7 +3562,11 @@ impl Session {
         }
     }
 
+    /// The document, to change it. A save of it still being written ends first, so the change
+    /// is made to the saved document.
     fn doc_mut(&mut self, id: DocId) -> Result<&mut Document, EditError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_save(id);
         self.docs.iter_mut().find(|d| d.id == id).ok_or(EditError::NoDocument)
     }
 
@@ -3482,6 +3576,7 @@ impl Session {
         let today = self.today();
         let js_off = self.js_off;
         let doc = self.doc_mut(id)?;
+        doc.edited_at = now.map(cleonpdf_cos::pdf_date);
         doc.edit_notices.clear();
         let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
@@ -3663,7 +3758,9 @@ impl Session {
     }
 
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
+        let edited_at = self.now().map(cleonpdf_cos::pdf_date);
         let doc = self.doc_mut(id)?;
+        doc.edited_at = edited_at;
         doc.edit_notices.clear();
         // A state from before a save gets its own version of the file back: let go of the working
         // file before that copy is made.
@@ -3684,7 +3781,9 @@ impl Session {
     }
 
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
+        let edited_at = self.now().map(cleonpdf_cos::pdf_date);
         let doc = self.doc_mut(id)?;
+        doc.edited_at = edited_at;
         doc.edit_notices.clear();
         // A state from before a save gets its own version of the file back: let go of the working
         // file before that copy is made.
@@ -3734,7 +3833,7 @@ impl Session {
             editor.appearances.clear();
         }
         let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
+            Arc::new(write_incremental(&editor.cos, &working_options(&doc.edited_at)).map_err(|e| EditError::Write(e.to_string()))?)
         } else {
             editor.cos.bytes().clone()
         };
@@ -3753,6 +3852,7 @@ impl Session {
                 doc.signatures = signatures_of(&editor.cos, &bytes, &doc.trust, &doc.sig_cache);
             }
             doc.bytes = bytes;
+            doc.bytes_current = true;
             return Ok(());
         }
         let mut form = cleonpdf_forms::fields(&editor.cos);
@@ -3794,6 +3894,7 @@ impl Session {
         doc.display = display_bytes(Some(editor), &bytes);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), doc.config.clone());
         doc.bytes = bytes;
+        doc.bytes_current = true;
         Ok(())
     }
 
@@ -3828,7 +3929,7 @@ impl Session {
             doc.xfa = Some(report);
         }
         let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
+            Arc::new(write_incremental(&editor.cos, &working_options(&doc.edited_at)).map_err(|e| EditError::Write(e.to_string()))?)
         } else {
             editor.cos.bytes().clone()
         };
@@ -3848,6 +3949,7 @@ impl Session {
         doc.display = display_bytes(Some(editor), &bytes);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), doc.config.clone());
         doc.bytes = bytes;
+        doc.bytes_current = true;
         doc.fonts_stale = true;
         Ok(())
     }
@@ -3864,6 +3966,7 @@ impl Session {
         let Some(original) = doc.editor.as_ref().map(|e| e.cos.bytes().clone()) else { return };
         // Dropping the pool stops its workers; each lets go of the file when it exits.
         doc.renderer = RenderPool::new_inline(Arc::new(Vec::new()), doc.config.clone());
+        doc.bytes_current = false;
         doc.display = original.clone();
         doc.bytes = original;
     }
@@ -3890,7 +3993,7 @@ impl Session {
             doc.xfa = Some(report);
         }
         let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
+            Arc::new(write_incremental(&editor.cos, &working_options(&doc.edited_at)).map_err(|e| EditError::Write(e.to_string()))?)
         } else {
             editor.cos.bytes().clone()
         };
@@ -3916,22 +4019,24 @@ impl Session {
         doc.display = display_bytes(Some(editor), &bytes);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), doc.config.clone());
         doc.bytes = bytes;
+        doc.bytes_current = true;
         Ok(())
     }
 
     /// The bytes to write for Save: an incremental update of the file as opened/last saved,
-    /// with `/ModDate` stamped. Call `mark_saved` after writing them successfully.
+    /// with `/ModDate` stamped. After an edit that is the working file, which the document is
+    /// shown from, so nothing has to be made; its `/ModDate` is the time of the edit. Call `mark_saved` after writing them successfully.
     pub fn save_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        if let Some(bytes) = doc.ready_to_save() {
+            return Ok(bytes);
+        }
         let Some(editor) = doc.editor.as_ref() else { return Ok(doc.bytes.clone()) };
         // A file rebuilt from object headers that holds two generations of one number is written
         // whole, edited or not: appended to, it would reopen as the same damaged file, whose page
         // can show an object the rebuilt graph leaves out (PdfCraft #6759). A signed one keeps
         // its bytes.
-        let rewrite = editor.cos.rebuilt_with_unsettled_generations() && !doc.is_signed();
-        if !editor.cos.is_modified() && !rewrite {
-            return Ok(editor.cos.bytes().clone());
-        }
+        let rewrite = doc.must_be_rewritten();
         let opts = SaveOptions { mod_date: self.now().map(cleonpdf_cos::pdf_date), ..SaveOptions::default() };
         let write = |cos: &cleonpdf_cos::Document| if rewrite { write_full(cos, &opts) } else { write_incremental(cos, &opts) };
         guard(|| write(&editor.cos)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
@@ -3952,19 +4057,16 @@ impl Session {
     /// document before they are written (#1698): [`Self::mark_saved`] only finds out after the
     /// file has been replaced. Same error as `mark_saved`.
     pub fn check_save(&self, id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), EditError> {
-        let doc = self.get(id).ok_or(EditError::NoDocument)?;
-        let Some(editor) = doc.editor.as_ref() else { return Ok(()) };
-        cleonpdf_cos::Document::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
-        cleonpdf_render::check_pages(bytes.clone(), doc.password.as_deref(), doc.info.pages.len()).map_err(|e| EditError::Reopen(e.to_string()))
+        self.get(id).ok_or(EditError::NoDocument)?.reopening().run(bytes).map(|_| ())
     }
 
     /// Save: make the file ([`Self::save_full_bytes`] when `full`, else [`Self::save_bytes`]),
     /// check that it reopens, hand it to `write`, and record it as saved to `path`.
     ///
-    /// The working file is let go of first, so at most two copies of a large file are in memory
-    /// at once, the one last saved and the new one (gap 13). Doing the steps one by one holds
-    /// three. When nothing was saved, the working file is made again and the document is as it
-    /// was, still unsaved; the caller has to draw its pages again.
+    /// At most two copies of a large file are in memory at once, the one last saved and the new one
+    /// (gap 13): the new one is the working file or, when it has to be made, the working file is let
+    /// go of first. When nothing was saved, the document is as it was, still unsaved; the caller has
+    /// to draw its pages again.
     pub fn save<E>(
         &mut self,
         id: DocId,
@@ -3973,18 +4075,23 @@ impl Session {
         write: impl FnOnce(&[u8]) -> Result<(), E>,
     ) -> Result<Saved, SaveError<E>> {
         let doc = self.doc_mut(id).map_err(SaveError::NotMade)?;
-        Self::release_working(doc);
+        let make = full || doc.ready_to_save().is_none();
+        if make {
+            Self::release_working(doc);
+        }
+        let reopening = doc.reopening();
         let made = if full { self.save_full_bytes(id) } else { self.save_bytes(id) };
-        let written = made.and_then(|b| self.check_save(id, &b).map(|()| b)).map_err(SaveError::NotMade).and_then(|b| match write(&b) {
-            Ok(()) => Ok(b),
+        let written = made.and_then(|b| reopening.run(&b).map(|cos| (b, cos))).map_err(SaveError::NotMade).and_then(|(b, cos)| match write(&b) {
+            Ok(()) => Ok((b, cos)),
             Err(e) => Err(SaveError::NotWritten(e)),
         });
-        let saved = written.and_then(|bytes| {
-            let incremental = !full && self.get(id).is_some_and(|d| bytes.starts_with(&d.saved_bytes()));
-            let saved = Saved { bytes: bytes.len(), incremental };
-            self.mark_saved(id, bytes, path).map(|()| saved).map_err(SaveError::NotReopened)
+        let saved = written.and_then(|(bytes, cos)| {
+            let (len, incremental) = (bytes.len(), !full && self.appends(id));
+            let redraw = self.record_saved(id, bytes, cos, path).map_err(SaveError::NotReopened)?;
+            Ok(Saved { bytes: len, incremental, redraw })
         });
         if saved.is_err()
+            && make
             && let Ok(doc) = self.doc_mut(id)
             && !matches!(guard(|| Self::refresh(doc)), Ok(Ok(())))
         {
@@ -3996,12 +4103,36 @@ impl Session {
     /// Record a successful save of `bytes` (to `path`, if any): rebase editing on the saved file
     /// so the next save appends only newer edits. Undo history is kept.
     pub fn mark_saved(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
-        let doc = self.doc_mut(id)?;
-        if let Some(editor) = doc.editor.as_mut() {
-            // An encrypted file needs the password it is protected with now (the owner
-            // password when known, so saving never downgrades this session's rights).
-            editor.cos = cleonpdf_cos::Document::open_with_password(bytes.clone(), editor.keys.reopen.as_deref())
-                .map_err(|e| EditError::Reopen(e.to_string()))?;
+        let cos = self.doc_mut(id)?.reopening().open(&bytes)?;
+        self.record_saved(id, bytes, cos, path).map(|_| ())
+    }
+
+    /// Whether saving document `id` as it is now appends to its file.
+    pub fn appends(&self, id: DocId) -> bool {
+        self.get(id).and_then(|d| d.editor.as_ref()).is_none_or(|e| !e.cos.is_modified() || e.cos.saves_by_appending())
+    }
+
+    /// Go on from `bytes`, now saved, which `reopened` was read from. Returns whether the pages
+    /// have to be drawn again.
+    fn record_saved(
+        &mut self,
+        id: DocId,
+        bytes: Arc<Vec<u8>>,
+        reopened: Option<cleonpdf_cos::Document>,
+        path: Option<String>,
+    ) -> Result<bool, EditError> {
+        // The working file, saved as it is with its objects under the numbers they had: what is
+        // shown and listed is right already, and nothing has to be read or drawn again.
+        let same = self.appends(id);
+        let doc = self.docs.iter_mut().find(|d| d.id == id).ok_or(EditError::NoDocument)?;
+        let same = same && Arc::ptr_eq(&bytes, &doc.bytes);
+        if let (Some(editor), Some(cos)) = (doc.editor.as_mut(), reopened) {
+            editor.cos = cos;
+            if same {
+                // Both can point into the file saved before.
+                editor.appearances.clear();
+                editor.text_blocks = TextBlocksCache::default();
+            }
             // The undo history would otherwise keep every file saved so far.
             let history = editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1);
             cleonpdf_cos::Document::park(history, &bytes);
@@ -4012,7 +4143,91 @@ impl Session {
         }
         doc.dirty = false;
         doc.generation += 1;
-        Self::refresh(doc).inspect_err(|_| Self::show_released(doc))
+        if same {
+            return Ok(false);
+        }
+        Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
+        Ok(true)
+    }
+
+    /// Save to `path` on a thread of its own: check that the file reopens, then `write` it. Any
+    /// change to the document waits for the save to end first, so it can be read, but not altered,
+    /// meanwhile. `wake` is called when [`Self::finished_saves`] has the outcome. Returns `false`,
+    /// and does nothing, when the file has to be made first: use [`Self::save`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_save(
+        &mut self,
+        id: DocId,
+        path: String,
+        write: impl FnOnce(&[u8]) -> std::io::Result<()> + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let Some((bytes, reopening)) = self.doc_mut(id).ok().and_then(|d| Some((d.ready_to_save()?, d.reopening()))) else { return false };
+        let (tx, done) = std::sync::mpsc::channel();
+        let file = bytes.clone();
+        let run = move || {
+            let written = guard(|| {
+                let cos = reopening.run(&file).map_err(SaveError::NotMade)?;
+                write(&file).map_err(SaveError::NotWritten)?;
+                Ok(cos)
+            });
+            // Before the outcome is known, so the app holds the only copy again.
+            drop(file);
+            let _ = tx.send(written.unwrap_or_else(|m| Err(SaveError::NotWritten(std::io::Error::other(m)))));
+            wake();
+        };
+        if std::thread::Builder::new().name("save".into()).spawn(run).is_err() {
+            return false;
+        }
+        self.saves.push(SaveTask { doc: id, path, bytes, done });
+        true
+    }
+
+    /// Whether a save of document `id` is being written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_saving(&self, id: DocId) -> bool {
+        self.saves.iter().any(|s| s.doc == id)
+    }
+
+    /// Wait for the save of document `id`, if one is being written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish_save(&mut self, id: DocId) {
+        while let Some(i) = self.saves.iter().position(|s| s.doc == id) {
+            let task = self.saves.remove(i);
+            let written = task.done.recv();
+            self.end_save(task, written.ok());
+        }
+    }
+
+    /// The saves that have ended since the last call.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finished_saves(&mut self) -> Vec<(DocId, SaveOutcome)> {
+        use std::sync::mpsc::TryRecvError;
+        for task in std::mem::take(&mut self.saves) {
+            match task.done.try_recv() {
+                Err(TryRecvError::Empty) => self.saves.push(task),
+                Ok(written) => self.end_save(task, Some(written)),
+                Err(TryRecvError::Disconnected) => self.end_save(task, None),
+            }
+        }
+        std::mem::take(&mut self.saves_done)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn end_save(&mut self, task: SaveTask, written: Option<Written>) {
+        let SaveTask { doc: id, path, bytes, .. } = task;
+        // Changes wait for the save, so these are still the document's bytes. Should they not be,
+        // the file is written all the same, and the document keeps its changes, unsaved.
+        let same = self.get(id).is_some_and(|d| d.ready_to_save().is_some_and(|b| Arc::ptr_eq(&b, &bytes)));
+        let outcome = match written.unwrap_or_else(|| Err(SaveError::NotWritten(std::io::Error::other("the save stopped unexpectedly")))) {
+            Err(e) => Err(e),
+            Ok(cos) => {
+                let (len, incremental) = (bytes.len(), self.appends(id));
+                let redraw = if same { self.record_saved(id, bytes, cos, Some(path)) } else { Ok(false) };
+                redraw.map(|redraw| Saved { bytes: len, incremental, redraw }).map_err(SaveError::NotReopened)
+            }
+        };
+        self.saves_done.push((id, outcome));
     }
 
     /// Enter the permissions (owner) password of a document opened with its user password,
@@ -4819,6 +5034,8 @@ impl Session {
     }
 
     pub fn close(&mut self, id: DocId) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_save(id);
         self.docs.retain(|d| d.id != id);
     }
 

@@ -1025,6 +1025,12 @@ impl Document {
         }
     }
 
+    /// Whether an incremental save appends to the file as it is; the others rewrite all of it
+    /// (a repaired file, changed encryption, a redaction).
+    pub fn saves_by_appending(&self) -> bool {
+        !(self.revisions.is_empty() || self.encryption_changed || self.full_save)
+    }
+
     /// Whether this state waits for [`Self::unpark`].
     pub fn is_parked(&self) -> bool {
         self.parked.is_some()

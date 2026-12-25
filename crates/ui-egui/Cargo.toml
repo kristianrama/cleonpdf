@@ -53,6 +53,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # the tree through cleonpdf-cli.
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Cloning a file where the disk can (Btrfs, XFS), so a save writes only the edits; already in the tree.
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
 # Auto interface language: the Windows display language, without starting a process.
 sys-locale = "0.3"
