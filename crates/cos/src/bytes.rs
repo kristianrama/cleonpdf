@@ -28,6 +28,12 @@ impl Bytes {
         Arc::ptr_eq(&self.buf, buf)
     }
 
+    /// The same range of `buf`, another buffer that holds the same bytes there; a copy when `buf`
+    /// is too short.
+    pub(crate) fn moved_to(&self, buf: &Arc<Vec<u8>>) -> Self {
+        Self::view(buf, self.range.clone()).unwrap_or_else(|| self.detached())
+    }
+
     /// The same bytes, in a buffer of their own.
     pub(crate) fn detached(&self) -> Self {
         Self::from(self.to_vec())

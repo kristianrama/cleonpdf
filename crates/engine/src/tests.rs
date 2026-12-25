@@ -5030,6 +5030,126 @@ fn the_working_file_is_let_go_of_before_the_next_is_written() {
     let _ = shown(&s, id, 1);
 }
 
+/// Gap 13: when the new file is handed over to be written, only it and the last saved one are left.
+#[test]
+fn saving_lets_go_of_the_working_file_first() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let working = Arc::downgrade(&s.get(id).unwrap().bytes);
+    let mut file = Vec::new();
+    let saved = s.save(id, false, Some("/tmp/a.pdf".into()), |bytes| {
+        // The old renderer's workers let go of the file when they exit, just after.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while working.upgrade().is_some() {
+            assert!(std::time::Instant::now() < deadline, "the working file is still held");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        file = bytes.to_vec();
+        Ok::<(), String>(())
+    });
+    assert_eq!(saved.unwrap(), Saved { bytes: file.len(), incremental: true });
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty && *doc.bytes == file && doc.path.as_deref() == Some("/tmp/a.pdf"));
+    assert_eq!(doc.info.pages[1].rotation, 90);
+    let _ = shown(&s, id, 1);
+}
+
+/// A save that fails leaves the document as it was: unsaved, shown, and ready to be saved again.
+#[test]
+fn a_failed_save_leaves_the_document_unsaved_and_shown() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let before = s.get(id).unwrap().bytes.clone();
+    let failed = s.save(id, false, Some("/tmp/a.pdf".into()), |_| Err("the disk is full"));
+    assert!(matches!(failed, Err(SaveError::NotWritten("the disk is full"))));
+    let doc = s.get(id).unwrap();
+    assert!(doc.dirty && doc.path.is_none() && doc.bytes == before);
+    assert_eq!(doc.info.pages[1].rotation, 90);
+    let _ = shown(&s, id, 1);
+    assert_eq!(s.undo(id).unwrap().as_str(), "Rotate page");
+    s.redo(id).unwrap();
+    s.save(id, false, None, |_| Ok::<(), String>(())).unwrap();
+}
+
+/// Gap 13: the undo history kept the file of every save, so each save of a large file cost its
+/// size again. The history now shares the newest file, and still goes back and forth across saves.
+#[test]
+fn undo_history_does_not_keep_a_file_for_each_save() {
+    let (mut s, id) = session_with(3);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let mut saved = Vec::new();
+    for round in 0..3 {
+        // A comment's appearance is a stream of its own; a rotation leaves streams of the file.
+        s.apply(
+            id,
+            Edit::AddAnnotation(NewAnnotation {
+                page: round,
+                style: Style::default_for(&shape),
+                shape: shape.clone(),
+                contents: format!("round {round}"),
+                author: "Test".into(),
+            }),
+        )
+        .unwrap();
+        s.apply(id, Edit::RotatePages { pages: vec![round], degrees: 90 }).unwrap();
+        s.save(id, false, None, |b| {
+            saved.push(b.to_vec());
+            Ok::<(), String>(())
+        })
+        .unwrap();
+    }
+    let files = |s: &Session| {
+        let e = s.get(id).unwrap().editor.as_ref().unwrap();
+        let mut files: Vec<*const Vec<u8>> = e.undo.iter().chain(&e.redo).map(|x| &x.1).chain([&e.cos]).map(|c| Arc::as_ptr(c.bytes())).collect();
+        files.sort();
+        files.dedup();
+        files.len()
+    };
+    assert_eq!(files(&s), 1, "one file, whatever the number of saves");
+    let state = |s: &Session| {
+        let i = &s.get(id).unwrap().info;
+        (i.annotations.len(), i.pages.iter().map(|p| p.rotation).collect::<Vec<_>>())
+    };
+    let states = [
+        (0, vec![0, 0, 0]),
+        (1, vec![0, 0, 0]),
+        (1, vec![90, 0, 0]),
+        (2, vec![90, 0, 0]),
+        (2, vec![90, 90, 0]),
+        (3, vec![90, 90, 0]),
+        (3, vec![90, 90, 90]),
+    ];
+    assert_eq!(state(&s), states[6]);
+    for expected in states[..6].iter().rev() {
+        s.undo(id).unwrap();
+        assert_eq!(state(&s), *expected);
+        let _ = shown(&s, id, 0);
+    }
+    for expected in &states[1..4] {
+        s.redo(id).unwrap();
+        assert_eq!(state(&s), *expected);
+    }
+    // Saved from the middle of the history, over what the second save had written.
+    let mut file = Vec::new();
+    s.save(id, false, None, |b| {
+        file = b.to_vec();
+        Ok::<(), String>(())
+    })
+    .unwrap();
+    assert!(file.starts_with(&saved[0]), "appended to the version the state came from");
+    let mut again = Session::default();
+    let other = again.open("again.pdf", None, Arc::new(file), None).unwrap();
+    assert_eq!(again.get(other).unwrap().info.annotations.len(), 2);
+    for expected in &states[4..] {
+        s.redo(id).unwrap();
+        assert_eq!(state(&s), *expected);
+    }
+    for expected in states[..6].iter().rev() {
+        s.undo(id).unwrap();
+        assert_eq!(state(&s), *expected);
+    }
+}
+
 /// Every refresh path (full, comments, content, undo, redo) lets go of the previous working file
 /// and still shows the current state.
 #[test]

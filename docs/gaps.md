@@ -358,8 +358,10 @@ update the numbers.
   1.0 GiB peak in 0.7 s, so viewing holds the whole file once; after edits it held two copies and
   peaked at three (3.1 GiB after five edits), because the previous working file stayed alive while
   the next was written. Edits now let go of it first: five edits peak at 2.1 GiB (8.5 s, was 16 s).
-  Saving still peaks at three copies (the saved file is assembled in memory beside the working
-  one), and display appearances for comments without one add a copy. A 100,000-page file (28 MB)
+  Saving peaked at three copies and left one more in memory for each save, in the undo history;
+  since 2026-12-25 it peaks at two, however many saves (measured on a 480 MB file: one save 1.46 → 0.99
+  GiB, four 2.86 → 0.99). Signing, saving on the web and an undo back past a save can still need
+  three, and display appearances for comments without one add a copy. A 100,000-page file (28 MB)
   opens at 403 MiB in 5.5 s and each edit re-inspects it for ≈ 5 s.
 - **Blocked part:** reading a GB file from disk on demand (`ByteSource`) needs every reader to
   take ranges, but the `hayro` renderer parses one contiguous buffer (`Pdf::new(PdfData)`), so it

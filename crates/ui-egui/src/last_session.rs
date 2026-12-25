@@ -64,8 +64,17 @@ impl CleonPdfApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(absolute);
-            let files = self.views.iter().filter_map(|v| Some(SessionFile { path: path(v)?, page: v.current })).take(MAX_FILES).collect();
-            let active = self.active.and_then(|i| self.views.get(i)).and_then(path);
+            // Files still waiting for their password count as open: quitting before answering
+            // must not lose them, nor the order of the tabs.
+            let locked = || self.prompts().filter(|p| p.recovered.is_none());
+            let views = self.views.iter().filter_map(|v| Some(SessionFile { path: path(v)?, page: v.current }));
+            let waiting = locked().filter_map(|p| Some(SessionFile { path: absolute(p.path.as_deref()?), page: 0 }));
+            let mut files: Vec<SessionFile> = views.chain(waiting).take(MAX_FILES).collect();
+            if !self.reopening.is_empty() {
+                files.sort_by_key(|f| self.reopening.iter().position(|p| *p == f.path).unwrap_or(usize::MAX));
+            }
+            let front = locked().filter(|p| p.activate).filter_map(|p| p.path.as_deref().map(absolute)).find(|p| self.reopening.contains(p));
+            let active = front.or_else(|| self.active.and_then(|i| self.views.get(i)).and_then(path));
             LastSession { files, active }
         }
         #[cfg(target_arch = "wasm32")]
@@ -99,8 +108,8 @@ impl CleonPdfApp {
     /// `skip` (files the app is about to open anyway, e.g. from the command line) and documents
     /// the Recovery dialog offers, so neither opens twice.
     ///
-    /// Only one password prompt can wait at a time: the first encrypted file asks for its
-    /// password and later ones stay closed (they are in the recent-files list).
+    /// A file that was moved or renamed is looked for ([`Self::find_moved_file`]). Encrypted files
+    /// ask for their passwords one after the other, and take their tab's old place.
     pub fn reopen_last_files(&mut self, skip: &[String]) {
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
@@ -112,8 +121,14 @@ impl CleonPdfApp {
             let skip: Vec<String> =
                 skip.iter().map(|p| absolute(p)).chain(self.recoverable.iter().filter_map(|m| m.path.as_deref().map(absolute))).collect();
             let mut active = None;
-            let mut prompt = self.password_prompt.take();
             for f in &last.files {
+                let mut f = f.clone();
+                let was_active = last.active.as_ref() == Some(&f.path);
+                if !std::path::Path::new(&f.path).is_file()
+                    && let Some(moved) = self.find_moved_file(&f.path)
+                {
+                    f.path = moved;
+                }
                 let open = |app: &Self| {
                     app.views.iter().any(|v| app.session.get(v.id).and_then(|d| d.path.as_deref()).map(absolute).as_deref() == Some(f.path.as_str()))
                 };
@@ -122,8 +137,10 @@ impl CleonPdfApp {
                 }
                 let before = self.views.len();
                 self.open_path(&f.path);
-                if let Some(p) = self.password_prompt.take() {
-                    prompt.get_or_insert(p);
+                self.reopening.push(f.path.clone());
+                if let Some(prompt) = self.newest_prompt().filter(|p| p.path.as_deref() == Some(f.path.as_str())) {
+                    // Unlocked, only the tab that was in front comes to the front.
+                    prompt.activate = was_active;
                 }
                 if self.views.len() > before
                     && let Some(view) = self.views.last_mut()
@@ -131,18 +148,44 @@ impl CleonPdfApp {
                     if f.page > 0 && !view.has_restored_position() {
                         view.go_to_page(f.page);
                     }
-                    if last.active.as_ref() == Some(&f.path) {
+                    if was_active {
                         active = Some(self.views.len() - 1);
                     }
                 }
             }
-            self.password_prompt = prompt;
             if active.is_some() {
                 self.active = active;
             }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (last, skip);
+    }
+
+    /// Put the reopened files' tabs in the order they had, among the places they take now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn order_reopened_tabs(&mut self) {
+        if self.reopening.is_empty() {
+            return;
+        }
+        let rank = |app: &Self, i: usize| {
+            let path = app.views.get(i).and_then(|v| app.session.get(v.id)).and_then(|d| d.path.as_deref()).map(absolute)?;
+            app.reopening.iter().position(|p| *p == path)
+        };
+        let slots: Vec<usize> = (0..self.views.len()).filter(|i| rank(self, *i).is_some()).collect();
+        for (n, &slot) in slots.iter().enumerate() {
+            // The lowest rank among the slots not settled yet goes here.
+            if let Some(&from) = slots.iter().skip(n).min_by_key(|i| rank(self, **i))
+                && from != slot
+            {
+                let active = self.active;
+                self.views.swap(slot, from);
+                self.active = match active {
+                    Some(a) if a == slot => Some(from),
+                    Some(a) if a == from => Some(slot),
+                    other => other,
+                };
+            }
+        }
     }
 }
 

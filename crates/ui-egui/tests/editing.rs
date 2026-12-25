@@ -964,6 +964,139 @@ fn the_readers_place_wins_over_the_view_the_document_asks_for() {
 }
 
 #[test]
+fn a_renamed_file_opens_where_it_was_left() {
+    let dir = TempPdfs::new("renamed");
+    let (mut h, left) = leave_two_files(&dir);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    // Renamed while CleonPDF was closed, next to a file of the same length that is another one.
+    let renamed = dir.0.join("b, final.pdf");
+    std::fs::rename(dir.0.join("b.pdf"), &renamed).unwrap();
+    let mut other = std::fs::read(&renamed).unwrap();
+    *other.last_mut().unwrap() = b' ';
+    std::fs::write(dir.0.join("a decoy.pdf"), other).unwrap();
+    let mut h = reading_app(&dir, WINDOW, |_| {});
+    assert_eq!(open_paths(h.state())[1], renamed.to_string_lossy());
+    assert_both_came_back(&mut h, left);
+}
+
+#[test]
+fn a_file_moved_elsewhere_opens_where_it_was_left() {
+    let dir = TempPdfs::new("moved");
+    let (mut h, left) = leave_two_files(&dir);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    std::fs::create_dir(dir.0.join("archive")).unwrap();
+    let moved = dir.0.join("archive").join("b.pdf");
+    std::fs::rename(dir.0.join("b.pdf"), &moved).unwrap();
+    let mut h = reading_app(&dir, WINDOW, |_| {});
+    // macOS finds it wherever it went; elsewhere it stays closed until the user opens it.
+    if cfg!(target_os = "macos") {
+        assert_eq!(std::fs::canonicalize(&open_paths(h.state())[1]).unwrap(), std::fs::canonicalize(&moved).unwrap());
+    } else {
+        assert_eq!(h.state().views.len(), 1);
+        h.state_mut().run_inline = true;
+        h.state_mut().open_path(&moved.to_string_lossy());
+        h.run_steps(4);
+    }
+    assert_both_came_back(&mut h, left);
+}
+
+/// `path` protected with `password`.
+fn protect(path: &str, password: &str) {
+    let mut doc = cleonpdf_cos::Document::open(std::sync::Arc::new(std::fs::read(path).unwrap())).unwrap();
+    doc.set_encryption(&cleonpdf_cos::NewEncryption {
+        algorithm: cleonpdf_cos::Algorithm::Aes256,
+        user_password: password,
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: true,
+        seed: [2; 32],
+    })
+    .unwrap();
+    std::fs::write(path, cleonpdf_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
+}
+
+#[test]
+fn every_protected_file_asks_for_its_password_at_startup_and_keeps_its_tab() {
+    let dir = TempPdfs::new("locked");
+    let files = [dir.file("a.pdf", 5), dir.file("b.pdf", 5), dir.file("c.pdf", 5), dir.file("d.pdf", 5)];
+    for f in [&files[0], &files[2], &files[3]] {
+        protect(f, "secret");
+    }
+    let opened = files.clone();
+    let mut h = reading_app(&dir, WINDOW, move |app| opened.iter().for_each(|f| app.open_path(f)));
+    h.state_mut().run_inline = true;
+    let unlock = |h: &mut Harness<'_, CleonPdfApp>, name: &str, password: Option<&str>| {
+        assert_eq!(h.state().password_prompt.as_ref().map(|p| p.name.clone()).as_deref(), Some(name));
+        h.state_mut().submit_password(password.map(str::to_string));
+        h.run_steps(3);
+    };
+    unlock(&mut h, "a.pdf", Some("secret"));
+    unlock(&mut h, "c.pdf", Some("wrong"));
+    unlock(&mut h, "c.pdf", Some("secret"));
+    unlock(&mut h, "d.pdf", Some("secret"));
+    assert!(h.state().password_prompt.is_none());
+    // c, d, a, b: not the order they open in when b needs no password.
+    for (to, f) in [&files[2], &files[3], &files[0], &files[1]].into_iter().enumerate() {
+        let from = open_paths(h.state()).iter().position(|p| p == f).unwrap();
+        h.state_mut().move_tab(from, to);
+    }
+    let c = 0;
+    h.state_mut().active = Some(c);
+    h.run_steps(4);
+    h.state_mut().views[c].go_to_page(3);
+    h.run_steps(4);
+    scroll_by(&mut h, c, egui::vec2(0.0, -200.0));
+    let left = on_screen(&h, c);
+    let order = open_paths(h.state());
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    // Closed before any password was given, nothing is forgotten.
+    let mut h = reading_app(&dir, WINDOW, |_| {});
+    assert_eq!(h.state().views.len(), 1);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    let mut h = reading_app(&dir, WINDOW, |_| {});
+    h.state_mut().run_inline = true;
+    unlock(&mut h, "c.pdf", Some("secret"));
+    unlock(&mut h, "d.pdf", None);
+    unlock(&mut h, "a.pdf", Some("secret"));
+    let app = h.state();
+    assert!(app.password_prompt.is_none(), "a cancelled file doesn't ask again");
+    let kept: Vec<String> = order.into_iter().filter(|p| *p != files[3]).collect();
+    assert_eq!(open_paths(app), kept, "the tabs in the order they had");
+    let c = kept.iter().position(|p| *p == files[2]).unwrap();
+    assert_eq!(app.active, Some(c), "the one that was in front is in front");
+    assert_same_point(left, on_screen(&h, c));
+}
+
+#[test]
+fn a_failed_save_leaves_the_pages_on_screen() {
+    let dir = TempPdfs::new("failed-save");
+    let path = dir.file("a.pdf", 2);
+    let mut h = session_harness(move |app| app.open_path(&path));
+    // Ask for the page's new picture, then let the save fail before it arrives: the folder isn't
+    // there. The picture of a small page may come at once; then turn it again.
+    let mut waiting = false;
+    for _ in 0..200 {
+        h.state_mut().apply_edit(cleonpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        h.step();
+        waiting = h.state().views[0].raster_memory().pending_requests > 0;
+        if waiting {
+            break;
+        }
+    }
+    assert!(waiting, "a picture is on its way");
+    h.state_mut().save_override = Some(dir.0.join("missing").join("a.pdf").to_string_lossy().into_owned());
+    assert!(!h.state_mut().save_active(cleonpdf_ui_egui::SaveTarget::InPlace));
+    h.step();
+    support::wait_until(&mut h, "the pages drawn again", |app| app.views[0].raster_memory().pending_requests == 0);
+    let app = h.state();
+    assert!(app.session.get(app.views[0].id).unwrap().dirty);
+}
+
+#[test]
 fn a_file_that_became_shorter_opens_at_its_last_page() {
     let dir = TempPdfs::new("shorter");
     let (mut h, _) = leave_two_files(&dir);
