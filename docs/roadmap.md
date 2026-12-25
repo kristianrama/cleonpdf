@@ -1,6 +1,6 @@
 # CleonPDF roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-21 · **Last updated:** 2026-12-21 · **Change:** minor (0.4.5 prepared: PdfCraft fixes ported, horizontal Chinese and Japanese lines broken by the kinsoku rules; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (0.5.0 prepared: Recognize Text reads 34 languages, with accents, Cyrillic, Japanese, Chinese and Korean, and slanted, sideways and upside-down scans; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Forward-looking: the milestones, the current focus and what comes next. The parity numbers behind
 it are in [target-app-parity.md](target-app-parity.md), the ranked work list in [gaps.md](gaps.md),
@@ -38,16 +38,13 @@ the shared rule, encryption and Office→PDF are sub-cases and Word export is lo
 
 In order. Each item names its entry in [gaps.md](gaps.md).
 
-**Owner's plan of 2026-12-21:** 0.4.5 first, a patch with every fix and small item still open
-(the list is in the ROADMAP.md progress log of that day), then 0.5.0 from the week of
-2026-12-28, whose scope is OCR in the major languages (gap 7: accents, Cyrillic, CJK, deskew and
-rotation). The list below is the longer-term order.
-
-**0.4.5 is prepared** (branch `chore/release-0.4.5`, one PR): the PdfCraft fixes left from #117
-are in, and horizontal Chinese and Japanese lines break by the kinsoku rules. Left for after
-0.4.5, in gap 3: tate-chu-yoko, hanging punctuation, formatting part of an Arabic paragraph,
-Hebrew and Arabic in one paragraph, formatting in vertical text; in gap 5, the web's Chinese face
-(it waits on the owner's reading of the face's licence and a sans Hans face in craft-fonts).
+**The owner's plan of 2026-12-21 is done:** 0.4.5 is released, and **0.5.0 is prepared** (branch
+`chore/release-0.5.0`), whose scope was OCR in the major languages (gap 7: accents, Cyrillic, CJK,
+deskew and rotation). Before 0.5.0 is published: try Recognize Text on real scans, which were not
+available where it was made. Left from 0.4, in gap 3: tate-chu-yoko, hanging punctuation, formatting
+part of an Arabic paragraph, Hebrew and Arabic in one paragraph, formatting in vertical text; in
+gap 5, the web's Chinese face (it waits on the owner's reading of the face's licence and a sans Hans
+face in craft-fonts). The next version's scope is the owner's to choose; the longer-term order is:
 
 1. **Convert and share:** Create PDF from Office and a Word export that keeps layout (gap 8, #773).
    Encrypted output that Acrobat opens shipped with #836 (#774).
@@ -57,7 +54,7 @@ Hebrew and Arabic in one paragraph, formatting in vertical text; in gap 5, the w
 4. **A fidelity harness against Acrobat, then the renderer decision** (gaps 12 and 2). Owner
    decision needed: our own M2 devices, or #841's proposal as the bridge.
 5. **Editing existing content** (gap 3, M7): fonts, subsets, reflow, CJK and RTL.
-6. **Pro workflows:** OCR languages (gap 7), Office export/import (gap 8), Preflight and PDF/A/X/UA
+6. **Pro workflows:** what OCR still lacks (gap 7), Office export/import (gap 8), Preflight and PDF/A/X/UA
    (gap 9), signatures with tokens, timestamp servers and online LTV (gap 10), accessibility
    tagging (gap 11).
 7. **1.0 polish (M14):** performance budgets and lazy loading (gap 13), right-to-left layout and the

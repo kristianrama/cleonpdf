@@ -6,7 +6,7 @@
 
 **Stage: alpha** · next: beta, ~26% (ready for real work 49% → 75%) and ~390–690 h away
 
-> **Last reviewed:** 2026-12-21 · **Last updated:** 2026-12-23 · **Change:** minor (0.4.5 prepared: PdfCraft fixes ported, horizontal Chinese and Japanese lines broken by the kinsoku rules; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-24 · **Change:** minor (0.5.0 prepared: Recognize Text reads 34 languages, with accents, Cyrillic, Japanese, Chinese and Korean, and slanted, sideways and upside-down scans; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 CleonPDF's one-page summary: how close it is to Adobe Acrobat Pro's offline feature set, and what
 comes next. Adobe's cloud services (Document Cloud, Acrobat Sign requests, shared review, the AI
