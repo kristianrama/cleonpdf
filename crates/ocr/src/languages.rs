@@ -19,6 +19,7 @@ pub struct Language {
 pub enum Script {
     Latin,
     Cyrillic,
+    Greek,
     Japanese,
     Chinese,
     Korean,
@@ -34,7 +35,7 @@ impl Script {
     fn has(self, c: char) -> bool {
         let han = matches!(c, '\u{2E80}'..='\u{2FDF}' | '\u{3005}'..='\u{3007}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}');
         match self {
-            Script::Latin | Script::Cyrillic => false,
+            Script::Latin | Script::Cyrillic | Script::Greek => false,
             Script::Japanese => {
                 han || matches!(c, '\u{3031}'..='\u{3035}' | '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
             }
@@ -48,6 +49,7 @@ impl Script {
         match self {
             Script::Latin | Script::Japanese | Script::Chinese => ("ppocrv6-small-rec.onnx", "ppocrv6-small-rec.yml"),
             Script::Cyrillic => ("cyrillic-ppocrv5-mobile-rec.onnx", "cyrillic-ppocrv5-mobile-rec.yml"),
+            Script::Greek => ("greek-ppocrv5-mobile-rec.onnx", "greek-ppocrv5-mobile-rec.yml"),
             Script::Korean => ("korean-ppocrv5-mobile-rec.onnx", "korean-ppocrv5-mobile-rec.yml"),
         }
     }
@@ -94,6 +96,10 @@ pub const LANGUAGES: &[Language] = &[
     cyrillic("ru", "Русский", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"),
     cyrillic("sr", "Српски", "абвгдђежзијклљмнњопрстћуфхцчџш"),
     cyrillic("uk", "Українська", "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"),
+    // Monotonic Greek, as written since 1982.
+    Language {
+        code: "el", name: "Ελληνικά", script: Script::Greek, letters: "αάβγδεέζηήθιίϊΐκλμνξοόπρσςτυύϋΰφχψωώ"
+    },
     Language { code: "ko", name: "한국어", script: Script::Korean, letters: "" },
     Language { code: "ja", name: "日本語", script: Script::Japanese, letters: "" },
     Language { code: "zh-hans", name: "简体中文", script: Script::Chinese, letters: "" },
@@ -150,10 +156,13 @@ impl Language {
 
     /// Mend what the models are known to misread in this language: the caron that ď, ť and ľ
     /// carry as an apostrophe read as one, a comma below read as a cedilla or a dot above, and Æ read
-    /// as two letters.
+    /// as two letters, and Latin letters read in a Greek word.
     pub(crate) fn mend(&self, word: String) -> String {
         if matches!(self.script, Script::Japanese | Script::Chinese) {
             return self.full_width_stops(&word);
+        }
+        if self.script == Script::Greek {
+            return greek_lookalikes(word);
         }
         let pairs: &[(&str, &str)] = match self.code {
             "cs" => &[("d'", "ď"), ("d’", "ď"), ("t'", "ť"), ("t’", "ť"), ("ď'", "ď"), ("ť'", "ť")],
@@ -178,6 +187,48 @@ impl Language {
         };
         pairs.iter().fold(word, |w, (from, to)| if w.contains(from) { w.replace(from, to) } else { w })
     }
+}
+
+/// Latin letters drawn like Greek ones, and the Greek letter each stands for.
+const LOOKALIKES: &[(char, char)] = &[
+    ('A', 'Α'),
+    ('B', 'Β'),
+    ('E', 'Ε'),
+    ('Z', 'Ζ'),
+    ('H', 'Η'),
+    ('I', 'Ι'),
+    ('K', 'Κ'),
+    ('M', 'Μ'),
+    ('N', 'Ν'),
+    ('O', 'Ο'),
+    ('P', 'Ρ'),
+    ('T', 'Τ'),
+    ('X', 'Χ'),
+    ('Y', 'Υ'),
+    ('a', 'α'),
+    ('i', 'ι'),
+    ('k', 'κ'),
+    ('n', 'η'),
+    ('o', 'ο'),
+    ('p', 'ρ'),
+    ('u', 'υ'),
+    ('v', 'ν'),
+    ('x', 'χ'),
+    ('y', 'γ'),
+    ('µ', 'μ'),
+];
+
+/// A Greek word with Latin letters in it that look like Greek ones ("ΤΙMΗ", the M Latin) is all
+/// Greek: the model can't tell such letters apart, and search would miss the word. A word with no
+/// Greek letter (PDF, OK), or with a Latin letter unlike any Greek one, is left as read.
+fn greek_lookalikes(word: String) -> String {
+    let greek = |c: char| matches!(c, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}') && c.is_alphabetic();
+    let latin = |c: char| c.is_ascii_alphabetic() || c == 'µ';
+    let lookalike = |c: char| LOOKALIKES.iter().find(|(l, _)| *l == c).map(|(_, g)| *g);
+    if !word.chars().any(greek) || !word.chars().any(latin) || word.chars().any(|c| latin(c) && lookalike(c).is_none()) {
+        return word;
+    }
+    word.chars().map(|c| lookalike(c).unwrap_or(c)).collect()
 }
 
 #[cfg(test)]
@@ -210,6 +261,7 @@ mod tests {
             ("ru", "ёЁыz", "іў"),
             ("uk", "їҐ", "ыё"),
             ("sr", "ђЉ", "щ"),
+            ("el", "άΩϊΰς", "ϝя"),
         ] {
             own.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), 1.0, "{code} {c}"));
             foreign.chars().for_each(|c| assert_eq!(of(code, &c.to_string()), FOREIGN, "{code} {c}"));
@@ -239,5 +291,12 @@ mod tests {
         assert_eq!(mend("nb", "AErlig"), "Ærlig");
         assert_eq!(mend("nb", "AEG"), "AEG");
         assert_eq!(mend("it", "dell'università"), "dell'università");
+        assert_eq!(mend("el", "ΤΙMΗ"), "ΤΙΜΗ");
+        assert_eq!(mend("el", "EΤΕ."), "ΕΤΕ.");
+        assert_eq!(mend("el", "στηv"), "στην");
+        assert_eq!(mend("el", "µια"), "μια");
+        assert_eq!(mend("el", "PDF"), "PDF", "no Greek letter: a Latin word");
+        assert_eq!(mend("el", "Windows-σύστημα"), "Windows-σύστημα", "W and d are like no Greek letter");
+        assert_eq!(mend("en", "ΤΙMΗ"), "ΤΙMΗ", "only in Greek");
     }
 }

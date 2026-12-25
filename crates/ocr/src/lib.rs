@@ -219,12 +219,13 @@ fn ink_extent(text: &str) -> (f64, f64) {
     if text.chars().any(square) {
         return (SQUARE_TOP, SQUARE_BOTTOM);
     }
-    // Of the small Cyrillic letters most are as high as an x; accented letters are all tall.
-    let small = |c: char| matches!(c, 'а'..='я' | 'ѐ'..='џ') && !"бёйђѓіїјћќѐѝўф".contains(c) || "ґғқңөұүәҳ".contains(c);
+    // Of the small Cyrillic and Greek letters most are as high as an x; accented letters are all tall.
+    let small =
+        |c: char| matches!(c, 'а'..='я' | 'ѐ'..='џ') && !"бёйђѓіїјћќѐѝўф".contains(c) || "ґғқңөұүәҳ".contains(c) || "αγεηικμνοπρσςτυχωµ".contains(c);
     let tall = text.chars().any(|c| {
         c.is_uppercase() || c.is_ascii_digit() || "bdfhijklt!?/\\()[]{}|'\"#$%&@".contains(c) || (c.is_alphabetic() && !c.is_ascii() && !small(c))
     });
-    let low = text.chars().any(|c| "gjpqy()[]{}|_друјфцщџқңұү".contains(c));
+    let low = text.chars().any(|c| "gjpqy()[]{}|_друјфцщџқңұүβγζημµξρςφχψ".contains(c));
     (if tall { CAP_HEIGHT } else { X_HEIGHT }, if low { -DESCENT } else { 0.0 })
 }
 
@@ -348,6 +349,10 @@ mod tests {
         assert_eq!(ink_extent("Gallus.Ze@camtel.cm"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("Corporation"), (CAP_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("сон"), (X_HEIGHT, 0.0));
+        assert_eq!(ink_extent("σαν"), (X_HEIGHT, 0.0));
+        assert_eq!(ink_extent("μια"), (X_HEIGHT, -DESCENT));
+        assert_eq!(ink_extent("βήμα"), (CAP_HEIGHT, -DESCENT));
+        assert_eq!(ink_extent("ΑΘΗΝΑ"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("супа"), (X_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("Дом"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("è"), (CAP_HEIGHT, 0.0));

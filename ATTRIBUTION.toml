@@ -3154,6 +3154,32 @@ kind = "model"
 usage = "Scan & OCR: the characters korean-ppocrv5-mobile-rec.onnx reads (cargo xtask models)"
 sha256 = "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998"
 
+[[fetched]]
+file = "greek-ppocrv5-mobile-rec.onnx"
+url = "https://huggingface.co/PaddlePaddle/el_PP-OCRv5_mobile_rec_onnx/resolve/8152b89d2ee0e1d4c92decab75fe75e5e3d836b6/inference.onnx"
+title = "PP-OCRv5 mobile text recognition model for Greek"
+author = "PaddlePaddle (the PaddleOCR authors)"
+source = "https://huggingface.co/PaddlePaddle/el_PP-OCRv5_mobile_rec_onnx at commit 8152b89d2ee0e1d4c92decab75fe75e5e3d836b6, the PaddleOCR project's own ONNX release (repository tagged apache-2.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
+licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+kind = "model"
+usage = "Scan & OCR: reads lines of text in Greek (cargo xtask models)"
+sha256 = "2acf17fcaea2bc81b878e311e6263b8885f48bb03796f75f9f30ed3242bbaa6d"
+
+[[fetched]]
+file = "greek-ppocrv5-mobile-rec.yml"
+url = "https://huggingface.co/PaddlePaddle/el_PP-OCRv5_mobile_rec_onnx/resolve/8152b89d2ee0e1d4c92decab75fe75e5e3d836b6/inference.yml"
+title = "PP-OCRv5 mobile text recognition model for Greek: configuration with its list of characters"
+author = "PaddlePaddle (the PaddleOCR authors)"
+source = "https://huggingface.co/PaddlePaddle/el_PP-OCRv5_mobile_rec_onnx at commit 8152b89d2ee0e1d4c92decab75fe75e5e3d836b6, the PaddleOCR project's own ONNX release (repository tagged apache-2.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/LICENSE"
+licence_sha256 = "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+kind = "model"
+usage = "Scan & OCR: the characters greek-ppocrv5-mobile-rec.onnx reads (cargo xtask models)"
+sha256 = "17d85b2fe2d2f24cd4ab07bcbc33e0c126859b956ced36e281dc65e2d0c1f0bf"
+
 [[build_input]]
 name = "craft-fonts"
 option = "CRAFT_FONTS_DIR"

@@ -3089,8 +3089,8 @@ fn scan_of_turned(s: &mut Session, pdf: Arc<Vec<u8>>, quarters: u16) -> DocId {
     s.open("scan.pdf", None, scan, None).unwrap()
 }
 
-/// Accented and Cyrillic letters are read, in the text of the page too, though standard Helvetica
-/// can't hold most of them.
+/// Accented, Cyrillic and Greek letters are read, in the text of the page too, though standard
+/// Helvetica can't hold most of them.
 #[test]
 fn recognize_text_reads_accented_letters() {
     if !ocr::available("it") {
@@ -3111,6 +3111,17 @@ fn recognize_text_reads_accented_letters() {
         ("ru", "Съешь же ещё этих мягких булок.\nДоговор № 15 подписан 3 марта.", "съешь ещё этих мягких булок договор № подписан марта"),
         ("uk", "Щастя — це їхній дім, де є місце всім.\nВвечері ми підемо до міста.", "щастя їхній дім є місце всім ввечері підемо"),
         ("sr", "Љубазни ђак је јуче дошао у школу\nпре свих, ћутке.", "љубазни ђак јуче дошао школу свих ћутке"),
+        (
+            "el",
+            "Η ΑΘΗΝΑ είναι μια πόλη με ιστορία.\nΠού θα βρούμε τον καφέ; Ξέρεις ότι ψάχνω;",
+            "αθηνα είναι πόλη ιστορία πού βρούμε καφέ ξέρεις ότι ψάχνω",
+        ),
+        // Capitals that Latin ones look like, which the model gives as either.
+        (
+            "el",
+            "ΚΑΙ ΤΟ ΜΗΝΑ ΜΑΪΟ ΕΙΧΑΜΕ ΚΑΙΝΟΥΡΙΑ ΤΙΜΗ\nΟ κ. Νίκος έχει 25 χρόνια στην ΕΤΕ.",
+            "και μηνα μαϊο ειχαμε καινουρια τιμη νίκος έχει χρόνια στην ετε",
+        ),
         ("ro", "Mâine vor veni mulți oaspeți la țară,\ncând câmpia tace și vântul bate.", "mâine mulți oaspeți țară când câmpia și vântul"),
     ];
     for (language, text, words) in cases {
