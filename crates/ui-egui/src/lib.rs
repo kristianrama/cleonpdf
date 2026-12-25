@@ -99,6 +99,7 @@ mod panels;
 mod pickers;
 pub mod prepare;
 mod print_ui;
+pub mod reading;
 mod signature_drag;
 pub mod units;
 mod web_print;
@@ -566,13 +567,17 @@ pub struct CleonPdfApp {
     pub palette_query: String,
     pub all_tools_expanded: bool,
     pub recent: Vec<RecentFile>,
-    /// Preferences: reopen the files that were open when CleonPDF last closed (#442).
+    /// Preferences: reopen the files that were open when CleonPDF last closed (#442). On unless
+    /// the user turns it off.
     pub reopen_last_session: bool,
     /// The files open when CleonPDF last closed, read from the settings for
     /// [`CleonPdfApp::reopen_last_files`].
     pub last_session: last_session::LastSession,
     /// Quitting closes unsaved tabs one by one: what was open when the quit began.
     quit_session: Option<last_session::LastSession>,
+    /// Where the reader was in each file.
+    #[cfg(not(target_arch = "wasm32"))]
+    reading: reading::ReadingMemory,
     /// Preferences: reload a document when its file changes on disk (#431).
     pub reload_changed_files: bool,
     /// Open documents' files, watched for changes on disk.
@@ -780,6 +785,9 @@ pub struct CleonPdfApp {
     recovery_keys: std::collections::HashMap<DocId, String>,
     last_autosave: f64,
     allow_quit: bool,
+    /// The window is closing: nothing stops the quit any more.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    closing: bool,
     /// Shortcuts pressed while a text field had the keyboard, run on the next frame (see
     /// `registry_shortcuts`).
     deferred_commands: Vec<(&'static str, Option<DocId>)>,
@@ -970,9 +978,11 @@ impl CleonPdfApp {
             palette_query: String::new(),
             all_tools_expanded: false,
             recent: Vec::new(),
-            reopen_last_session: false,
+            reopen_last_session: true,
             last_session: Default::default(),
             quit_session: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            reading: Default::default(),
             reload_changed_files: true,
             #[cfg(not(target_arch = "wasm32"))]
             watch: Default::default(),
@@ -1088,6 +1098,7 @@ impl CleonPdfApp {
             recovery_keys: Default::default(),
             last_autosave: 0.0,
             allow_quit: false,
+            closing: false,
             deferred_commands: Vec::new(),
             dialog_seen: None,
             dialog_epoch: 0,
@@ -1383,6 +1394,12 @@ impl CleonPdfApp {
             self.active = Some(self.views.len() - 1);
         }
         self.apply_initial_view(self.views.len() - 1, &initial);
+        // Where the reader left the file wins over the view the document asks for, which was
+        // obeyed the first time.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = &path {
+            self.restore_place(self.views.len() - 1, p);
+        }
         if activate
             && self.left_open
             && self.left == LeftPanel::Tool("organize")
@@ -1869,6 +1886,8 @@ impl CleonPdfApp {
         if index >= self.views.len() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.record_place(index);
         let id = self.views.remove(index).id;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) {
@@ -2208,7 +2227,7 @@ impl CleonPdfApp {
             "docking_left_open": self.left_open,
             "docking_right": self.right,
             "recent": self.recent,
-            "reopen_last_session": self.reopen_last_session,
+            "reopen_open_files": self.reopen_last_session,
             // Kept only while the preference is on.
             "last_session": self.reopen_last_session.then(|| self.session_to_save()),
             "reload_changed_files": self.reload_changed_files,
@@ -2307,7 +2326,9 @@ impl CleonPdfApp {
             let r: Vec<RecentFile> = r.into_iter().filter(|f| std::path::Path::new(&f.path).exists()).collect();
             self.recent = r;
         }
-        if let Some(on) = v["reopen_last_session"].as_bool() {
+        // Not the earlier `reopen_last_session`: it was off by default and saved either way, so its
+        // `false` was hardly ever anyone's choice.
+        if let Some(on) = v["reopen_open_files"].as_bool() {
             self.reopen_last_session = on;
         }
         self.last_session = last_session::LastSession::from_json(&v["last_session"]);
@@ -2979,6 +3000,12 @@ impl eframe::App for CleonPdfApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("cleonpdf", self.persist());
+        // eframe saves one last time as the window closes. (`on_exit` has another signature when
+        // eframe's OpenGL feature is on, which this crate can't see.)
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.closing {
+            self.finish_reading_memory();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -3245,5 +3272,8 @@ impl CleonPdfApp {
         {
             view.finish_render_frame(ctx, &doc.info, &doc.renderer);
         }
+        // After drawing, so the place this frame scrolled to is the one that is saved.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.save_places(ctx);
     }
 }

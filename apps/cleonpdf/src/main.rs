@@ -38,7 +38,6 @@ mod logging;
 mod macos_menu;
 #[cfg(target_os = "windows")]
 mod motion;
-mod reopen;
 mod single_instance;
 mod text_scale;
 mod updates;
@@ -409,10 +408,13 @@ fn app_creator<'a>(
         app.units = cleonpdf_ui_egui::units::Unit::system();
         #[cfg(target_os = "linux")]
         app.enable_desktop_theme();
-        // The system's reopen-windows choice (macOS) starts the preference; a saved choice replaces it.
-        app.reopen_last_session = reopen::system_default();
         if let Some(json) = cc.storage.and_then(|s| s.get_string("cleonpdf").or_else(|| s.get_string(LEGACY_STORAGE_KEY))) {
             app.restore(&json);
+        }
+        // Where the reader was in every file, and which files were open: kept apart from the
+        // settings and saved within a second, so a power cut can't lose it.
+        if let Some(dir) = settings_dir() {
+            app.enable_reading_memory(dir.join("reading.json"));
         }
         app.integrated_titlebar = integrated;
         app.window_controls = window_controls;
@@ -476,7 +478,7 @@ fn app_creator<'a>(
                 app.notify(e);
             }
         } else {
-            // With the preference on, last session's files come back first; files named on
+            // Unless the preference is off, last session's files come back first; files named on
             // the command line open after them, in front (#442).
             app.reopen_last_files(&files);
             for f in files {

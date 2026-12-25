@@ -180,6 +180,8 @@ pub fn show(app: &mut CleonPdfApp, ui: &mut egui::Ui) {
             }
             if let Some(p) = remove {
                 app.recent.retain(|r| r.path != p);
+                #[cfg(not(target_arch = "wasm32"))]
+                app.forget_place(&p);
             }
             if clear {
                 app.execute("file.clear_recent");

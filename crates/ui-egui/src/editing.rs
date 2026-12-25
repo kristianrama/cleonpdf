@@ -812,6 +812,7 @@ impl CleonPdfApp {
     /// Request a normal application exit, preserving every unsaved document until answered.
     /// Returns false while the existing save/discard/cancel prompt needs a decision.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        self.begin_quit();
         if self.first_dirty().is_some() {
             self.close_request = Some(CloseRequest::Quit);
             ctx.request_repaint();
@@ -820,6 +821,14 @@ impl CleonPdfApp {
             self.shutdown_recovery();
             self.quit(ctx);
             true
+        }
+    }
+
+    /// The user asks to quit. An earlier quit that a failed or cancelled save cut short must not
+    /// leave its list of open files behind, unless this one only repeats the one being answered.
+    fn begin_quit(&mut self) {
+        if !self.allow_quit && self.close_request != Some(CloseRequest::Quit) {
+            self.forget_quit_session();
         }
     }
 
@@ -839,11 +848,13 @@ impl CleonPdfApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        self.begin_quit();
         // `first_dirty` counts text typed into a field as an unsaved change.
         if !self.allow_quit && self.first_dirty().is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_request = Some(CloseRequest::Quit);
         } else {
+            self.closing = true;
             // A clean quit: nothing is left to recover.
             self.shutdown_recovery();
         }

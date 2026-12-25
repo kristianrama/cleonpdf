@@ -705,10 +705,17 @@ fn quitting_with_unsaved_changes_still_remembers_every_file() {
 }
 
 #[test]
-fn the_last_session_is_off_by_default_and_skips_missing_and_duplicate_files() {
+fn the_last_session_is_on_by_default_and_skips_missing_and_duplicate_files() {
     let dir = TempPdfs::new("skip");
     let (a, b) = (dir.file("a.pdf", 1), dir.file("b.pdf", 1));
     let mut app = CleonPdfApp::new();
+    assert!(app.reopen_last_session, "on unless the user turns it off");
+    app.restore(r#"{"reopen_last_session":false}"#);
+    assert!(app.reopen_last_session, "the old default, which every version before saved, is not a choice");
+    app.reopen_last_session = false;
+    let mut later = CleonPdfApp::new();
+    later.restore(&app.persist());
+    assert!(!later.reopen_last_session, "turned off, it stays off");
     app.open_path(&a);
     app.open_path(&b);
     let off: serde_json::Value = serde_json::from_str(&app.persist()).unwrap();
@@ -726,6 +733,245 @@ fn the_last_session_is_off_by_default_and_skips_missing_and_duplicate_files() {
     later.restore(&settings);
     later.reopen_last_files(&[a]);
     assert!(later.views.is_empty(), "neither opens from the session");
+}
+
+/// An app that keeps the reader's places in `dir`, in a window of `size`.
+fn reading_app(dir: &TempPdfs, size: egui::Vec2, setup: impl FnOnce(&mut CleonPdfApp) + 'static) -> Harness<'static, CleonPdfApp> {
+    let file = dir.0.join("reading.json");
+    let mut h = Harness::builder().with_size(size).build_eframe(move |_cc| {
+        let mut app = CleonPdfApp::new();
+        app.set_option("language", "en").unwrap();
+        app.enable_reading_memory(file);
+        app.reopen_last_files(&[]);
+        setup(&mut app);
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+const WINDOW: egui::Vec2 = egui::vec2(1400.0, 900.0);
+
+/// Scroll the page view by `delta` points, as a touchpad does.
+fn scroll_by(h: &mut Harness<'_, CleonPdfApp>, view: usize, delta: egui::Vec2) {
+    let at = h.state().views[view].viewport_rect().center();
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
+    h.run_steps(30);
+}
+
+/// Where a page is drawn, from the corner of the page view: what "the same point" means.
+fn on_screen(h: &Harness<'_, CleonPdfApp>, view: usize) -> (usize, egui::Vec2, f32) {
+    let v = &h.state().views[view];
+    let (page, rect) = v.visible_page_rects()[0];
+    (page, rect.min - v.viewport_rect().min, v.zoom)
+}
+
+fn assert_same_point(a: (usize, egui::Vec2, f32), b: (usize, egui::Vec2, f32)) {
+    assert!(a.0 == b.0 && (a.1 - b.1).length() < 0.6 && (a.2 - b.2).abs() < 1e-5, "{a:?} came back as {b:?}");
+}
+
+/// b.pdf left in the middle of page 4 at 473%, off to the side, with a.pdf left on page 3.
+fn leave_two_files(dir: &TempPdfs) -> (Harness<'static, CleonPdfApp>, [(usize, egui::Vec2, f32); 2]) {
+    let (a, b) = (dir.file("a.pdf", 5), dir.file("b.pdf", 9));
+    let mut h = reading_app(dir, WINDOW, move |app| [a, b].iter().for_each(|f| app.open_path(f)));
+    h.state_mut().active = Some(0);
+    h.state_mut().views[0].go_to_page(2);
+    h.run_steps(4);
+    scroll_by(&mut h, 0, egui::vec2(0.0, -217.0));
+    let a = on_screen(&h, 0);
+    h.state_mut().active = Some(1);
+    h.run_steps(4);
+    h.state_mut().views[1].set_zoom(4.73);
+    h.state_mut().views[1].go_to_page(3);
+    h.run_steps(4);
+    scroll_by(&mut h, 1, egui::vec2(-61.0, -333.0));
+    let b = on_screen(&h, 1);
+    assert!(b.0 == 3 && b.1.y < -300.0 && b.1.x < -30.0, "within page 4, past its left edge: {b:?}");
+    (h, [a, b])
+}
+
+/// Both files are open again, each at its point, the hidden tab too.
+fn assert_both_came_back(h: &mut Harness<'_, CleonPdfApp>, left: [(usize, egui::Vec2, f32); 2]) {
+    assert_eq!((h.state().views.len(), h.state().active), (2, Some(1)));
+    assert_same_point(left[1], on_screen(h, 1));
+    h.state_mut().active = Some(0);
+    h.run_steps(4);
+    assert_same_point(left[0], on_screen(h, 0));
+    h.state_mut().active = Some(1);
+    h.run_steps(4);
+}
+
+#[test]
+fn quitting_and_starting_again_returns_to_the_same_point_of_every_file() {
+    let dir = TempPdfs::new("point");
+    let (mut h, left) = leave_two_files(&dir);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    // Again and again: coming back must not move the page a little each time, not even in the
+    // tab that is never looked at.
+    for _ in 0..5 {
+        let mut h = reading_app(&dir, WINDOW, |_| {});
+        assert_eq!(h.state().views.len(), 2);
+        h.state_mut().finish_reading_memory();
+    }
+    let mut h = reading_app(&dir, WINDOW, |_| {});
+    assert_both_came_back(&mut h, left);
+}
+
+#[test]
+fn a_power_cut_loses_nothing_older_than_a_second() {
+    let dir = TempPdfs::new("power");
+    let (mut h, left) = leave_two_files(&dir);
+    // The reader stops for a moment; then the computer goes off: nothing is told to the app.
+    h.run_steps(90);
+    let file = dir.0.join("reading.json");
+    let saved = || std::fs::read_to_string(&file).unwrap_or_default();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let wanted = format!("\"y\":{}", serde_json::json!(h.state().views[1].reading_position().unwrap().y));
+    while !saved().contains(&wanted) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let after_cut = saved();
+    drop(h);
+    // The system frees the lock of a process that is gone; here its thread has to end first.
+    let lock = std::fs::File::options().write(true).open(dir.0.join("reading.lock")).unwrap();
+    while lock.try_lock().is_err() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(lock);
+    std::fs::write(&file, after_cut).unwrap();
+    let mut h = reading_app(&dir, WINDOW, |_| {});
+    assert_both_came_back(&mut h, left);
+}
+
+#[test]
+fn closing_a_tab_and_opening_the_file_again_returns_to_the_same_point() {
+    let dir = TempPdfs::new("tab");
+    let (mut h, left) = leave_two_files(&dir);
+    let path = open_paths(h.state())[1].clone();
+    h.state_mut().close_tab(1);
+    h.run_steps(4);
+    h.state_mut().run_inline = true;
+    h.state_mut().open_path(&path);
+    h.run_steps(4);
+    assert_same_point(left[1], on_screen(&h, 1));
+    // The page display and the rotation of the view come back too.
+    let v = &mut h.state_mut().views[1];
+    v.set_display(cleonpdf_ui_egui::canvas::PageLayout::TwoUp, false);
+    v.set_cover(true);
+    v.rotate_view(true);
+    v.go_to_page(5);
+    h.run_steps(4);
+    scroll_by(&mut h, 1, egui::vec2(0.0, -140.0));
+    let before = (on_screen(&h, 1), h.state().views[1].reading_position().unwrap());
+    h.state_mut().close_tab(1);
+    h.state_mut().open_path(&path);
+    h.run_steps(4);
+    assert_same_point(before.0, on_screen(&h, 1));
+    assert_eq!(h.state().views[1].reading_position().unwrap(), before.1);
+}
+
+#[test]
+fn a_window_that_changes_size_while_it_opens_still_shows_the_same_point() {
+    let dir = TempPdfs::new("size");
+    let (mut h, left) = leave_two_files(&dir);
+    // The page that fits the window's width is drawn at another zoom in a smaller one.
+    h.state_mut().active = Some(0);
+    h.run_steps(4);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    // A window often starts smaller, before the system gives it its saved size.
+    let mut h = reading_app(&dir, egui::vec2(900.0, 600.0), |_| {});
+    h.set_size(WINDOW);
+    h.run_steps(4);
+    assert_same_point(left[0], on_screen(&h, 0));
+    h.state_mut().active = Some(1);
+    h.run_steps(4);
+    assert_both_came_back(&mut h, left);
+    // Once the reader moves, the page goes where they take it and stays there.
+    scroll_by(&mut h, 1, egui::vec2(0.0, -100.0));
+    let moved = on_screen(&h, 1);
+    assert!((left[1].1.y - 150.0..left[1].1.y - 50.0).contains(&moved.1.y), "{left:?} then {moved:?}");
+    h.run_steps(30);
+    h.set_size(WINDOW - egui::vec2(0.0, 80.0));
+    h.run_steps(4);
+    assert_same_point(moved, on_screen(&h, 1));
+    let place = h.state().views[1].reading_position().unwrap();
+    let page = h.state().views[1].page_screen_rect(3).unwrap();
+    assert!((place.y * page.height() + moved.1.y).abs() < 1.0, "the new place is the one remembered: {place:?}");
+    h.state_mut().views[1].go_to_page(0);
+    h.run_steps(4);
+    assert_eq!(on_screen(&h, 1).0, 0);
+}
+
+#[test]
+fn a_quit_that_was_cut_short_does_not_decide_what_reopens_later() {
+    let dir = TempPdfs::new("cut-short");
+    let (a, b) = (dir.file("a.pdf", 1), dir.file("b.pdf", 1));
+    let mut h = session_harness(move |app| [a, b].iter().for_each(|f| app.open_path(f)));
+    for tab in 0..2 {
+        h.state_mut().active = Some(tab);
+        h.state_mut().views[tab].select_pages(&[0]);
+        h.state_mut().apply_edit(cleonpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    }
+    h.state_mut().close_request = Some(CloseRequest::Quit);
+    h.run_steps(3);
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    // The second save is cancelled in the system's dialog: the app stays open, and the user works on.
+    h.state_mut().close_request = None;
+    h.state_mut().close_tab(0);
+    let c = dir.file("c.pdf", 1);
+    h.state_mut().run_inline = true;
+    h.state_mut().open_path(&c);
+    h.run_steps(3);
+    let last = h.state().views.len() - 1;
+    h.state_mut().active = Some(last);
+    h.state_mut().views[last].select_pages(&[0]);
+    h.state_mut().apply_edit(cleonpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.run_steps(3);
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    let mut app = CleonPdfApp::new();
+    app.restore(&h.state().persist());
+    assert_eq!(app.last_session.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), [c]);
+}
+
+#[test]
+fn the_readers_place_wins_over_the_view_the_document_asks_for() {
+    let dir = TempPdfs::new("initial");
+    let path = dir.file("a.pdf", 6);
+    let mut session = cleonpdf_engine::Session::default();
+    let id = session.open("a.pdf", None, std::sync::Arc::new(std::fs::read(&path).unwrap()), None).unwrap();
+    let view = cleonpdf_engine::InitialView { page: 4, magnification: cleonpdf_engine::Magnification::Percent(50.0), ..Default::default() };
+    session.apply(id, cleonpdf_engine::Edit::SetInitialView(Box::new(view))).unwrap();
+    std::fs::write(&path, &**session.save_bytes(id).unwrap()).unwrap();
+    let opened = path.clone();
+    let mut h = reading_app(&dir, WINDOW, move |app| app.open_path(&opened));
+    let v = &mut h.state_mut().views[0];
+    assert_eq!((v.current, v.zoom), (4, 0.5), "the first time, as the document asks");
+    v.set_zoom(3.0);
+    v.go_to_page(1);
+    h.run_steps(4);
+    scroll_by(&mut h, 0, egui::vec2(0.0, -90.0));
+    let left = on_screen(&h, 0);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    let h = reading_app(&dir, WINDOW, |_| {});
+    assert_same_point(left, on_screen(&h, 0));
+}
+
+#[test]
+fn a_file_that_became_shorter_opens_at_its_last_page() {
+    let dir = TempPdfs::new("shorter");
+    let (mut h, _) = leave_two_files(&dir);
+    h.state_mut().finish_reading_memory();
+    drop(h);
+    dir.file("b.pdf", 2);
+    let h = reading_app(&dir, WINDOW, |_| {});
+    assert_eq!(h.state().views[1].current, 1);
 }
 
 #[test]
