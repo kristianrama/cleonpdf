@@ -37,10 +37,10 @@ were taken.
 
 - **Good today:** viewing and search; organizing, combining and splitting; most kinds of comment; filling
   and authoring forms (with sandboxed JavaScript); passwords, redaction and sanitizing; basic digital
-  signatures; printing; the Accessibility Checker; agent control through the CLI and MCP.
+  signatures; printing; text recognition (OCR) of clean scans in 34 languages; the Accessibility Checker; agent control through the CLI and MCP.
 - **Still borrowed:** pages are drawn by the `hayro` crate.
-- **Thin or missing:** reliable editing of existing text (especially CJK and right-to-left), OCR beyond
-  Latin script, Office import and export, Preflight and PDF/X/UA, full XFA forms.
+- **Thin or missing:** reliable editing of existing text (especially CJK and right-to-left), Office
+  import and export, Preflight and PDF/X/UA, full XFA forms.
 - **Hardening:** fuzzing still finds crashes and hangs on hostile files. Each one gets fixed with a
   regression test.
 
