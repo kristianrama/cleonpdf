@@ -1082,7 +1082,7 @@ fn redraw_keeps_shared_annotation_appearances_and_drops_stale_alternates() {
                 let original = doc.bytes();
                 let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
                 assert!(bytes.len() > original.len(), "incremental save appends the changed appearance");
-                assert!(bytes.starts_with(original.as_slice()), "incremental save preserves the complete original prefix");
+                assert!(bytes.starts_with(original), "incremental save preserves the complete original prefix");
                 bytes
             };
             hayro_syntax::Pdf::new(bytes.clone()).unwrap();

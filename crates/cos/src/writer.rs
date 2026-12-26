@@ -177,22 +177,35 @@ enum Row {
 /// incrementally — other readers would follow the broken chain — so it is rewritten in full,
 /// which also repairs the file (what users expect after "the file was damaged and repaired").
 pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosError> {
+    let Some(tail) = write_incremental_tail(doc, opts)? else { return write_full(doc, opts) };
+    let original = doc.bytes();
+    // The revision is written on its own and joined to the original at the end, so the result is
+    // allocated once at its exact size: growing a buffer that holds a large original past a
+    // guessed capacity would copy the whole file again and keep up to as much again unused.
+    let mut file = Vec::with_capacity(original.len().saturating_add(tail.len()));
+    file.extend_from_slice(original);
+    file.extend_from_slice(&tail);
+    Ok(file)
+}
+
+/// What [`write_incremental`] adds after the document's file (from an end-of-line, when the file
+/// lacks one, to the last `%%EOF`), or `None` when the document has to be written whole
+/// ([`write_full`]): the revision on its own, to be joined to the file in place (gap 13).
+pub fn write_incremental_tail(doc: &Document, opts: &SaveOptions) -> Result<Option<Vec<u8>>, CosError> {
     if doc.stream_limited() {
         return Err(CosError::ReadOnlyLimit);
     }
     // Reconstructed files have no chain to append to; added or removed encryption must
     // rewrite every object; redaction must not leave the old revision behind. All need a full save.
     if !doc.saves_by_appending() {
-        return write_full(doc, opts);
+        return Ok(None);
     }
     let mut doc = doc.clone();
     stamp_mod_date(&mut doc, opts);
-    let original = doc.bytes().clone();
-    // The revision is written on its own and joined to the original at the end, so the result is
-    // allocated once at its exact size: growing a buffer that holds a large original past a
-    // guessed capacity would copy the whole file again and keep up to as much again unused.
+    let original = doc.bytes();
     let newline = !matches!(original.last(), Some(b'\n' | b'\r'));
     let base = (original.len() + usize::from(newline)) as u64;
+    // The revision, without the end-of-line the file may need before it.
     let mut out = Vec::new();
     let mut offsets: BTreeMap<u32, (u64, u16, bool)> = BTreeMap::new(); // num → (offset, gen, in use)
     for (num, generation, obj) in doc.overlay_entries() {
@@ -210,7 +223,7 @@ pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, 
     let as_stream = doc.revisions().last().is_some_and(|r| r.is_stream);
     let mut trailer = doc.trailer().clone();
     if doc.output_security().0.is_none() {
-        ensure_id(&mut trailer, opts, &original); // an encrypted file's ID is part of its key
+        ensure_id(&mut trailer, opts, original); // an encrypted file's ID is part of its key
     }
     if let Some(p) = prev {
         trailer.set(b"Prev".to_vec(), Object::Int(p as i64));
@@ -227,13 +240,10 @@ pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, 
         write_dict(&trailer, &mut out);
         let _ = write!(out, "\nstartxref\n{xref_at}\n%%EOF\n");
     }
-    let mut file = Vec::with_capacity(original.len() + usize::from(newline) + out.len());
-    file.extend_from_slice(&original);
     if newline {
-        file.push(b'\n');
+        out.insert(0, b'\n');
     }
-    file.extend_from_slice(&out);
-    Ok(file)
+    Ok(Some(out))
 }
 
 /// Write only reachable objects, renumbered from 1, with a table or cross-reference stream.

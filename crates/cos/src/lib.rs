@@ -28,7 +28,7 @@ pub use cleonpdf_crypt::{
 pub use document::{Document, Revision, SourceIdentity, XrefEntry};
 pub use object::{Dict, MAX_DECODED, Name, ObjRef, Object, PdfString, Stream};
 pub use parser::{Lexer, is_whitespace, parse_indirect};
-pub use writer::{SaveOptions, pdf_date, serialize, write_full, write_incremental};
+pub use writer::{SaveOptions, pdf_date, serialize, write_full, write_incremental, write_incremental_tail};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 pub enum CosError {

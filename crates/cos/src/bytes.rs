@@ -23,6 +23,11 @@ impl Bytes {
         self.range.len() < self.buf.len() && !Arc::ptr_eq(&self.buf, owner)
     }
 
+    /// Whether these bytes are a view into `buf` that reaches past its first `len` bytes.
+    pub(crate) fn reaches_past(&self, buf: &Arc<Vec<u8>>, len: usize) -> bool {
+        Arc::ptr_eq(&self.buf, buf) && self.range.end > len
+    }
+
     /// Whether these bytes are (a view into) `buf`, holding no memory of their own.
     pub(crate) fn shares(&self, buf: &Arc<Vec<u8>>) -> bool {
         Arc::ptr_eq(&self.buf, buf)
@@ -37,6 +42,62 @@ impl Bytes {
     /// The same bytes, in a buffer of their own.
     pub(crate) fn detached(&self) -> Self {
         Self::from(self.to_vec())
+    }
+
+    /// The same range of `buf`, unchecked: reads as empty while `buf` is too short. Only for
+    /// [`crate::Document::extend_in_place`], which holds the file in no other place for a moment
+    /// and puts these views back on it afterwards.
+    pub(crate) fn rehomed(&self, buf: &Arc<Vec<u8>>) -> Self {
+        Self { buf: buf.clone(), range: self.range.clone() }
+    }
+}
+
+/// A document's file: the first `len` bytes of a buffer it may share with a longer file that
+/// begins with it. A working file is the original followed by a revision with the edits, so the
+/// original and the working file can be one buffer, and an undo state from before a save can stay
+/// on the file saved since (gap 13). Reads see only the first `len` bytes.
+#[derive(Clone)]
+pub(crate) struct FileBytes {
+    buf: Arc<Vec<u8>>,
+    len: usize,
+}
+
+impl FileBytes {
+    /// All of `buf`.
+    pub(crate) fn whole(buf: Arc<Vec<u8>>) -> Self {
+        let len = buf.len();
+        Self { buf, len }
+    }
+
+    /// The buffer, which may go on past these bytes.
+    pub(crate) fn buffer(&self) -> &Arc<Vec<u8>> {
+        &self.buf
+    }
+
+    /// Whether the buffer holds nothing after these bytes.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.buf.len() == self.len
+    }
+
+    /// These bytes as a buffer of their own: the buffer itself when it holds nothing more, a
+    /// copy otherwise.
+    pub(crate) fn to_arc(&self) -> Arc<Vec<u8>> {
+        if self.is_whole() { self.buf.clone() } else { Arc::new(self.to_vec()) }
+    }
+
+    /// The same bytes in `buf`, which must begin with them (unchecked: see [`Bytes::rehomed`]).
+    pub(crate) fn rehomed(&self, buf: &Arc<Vec<u8>>) -> Self {
+        Self { buf: buf.clone(), len: self.len }
+    }
+}
+
+impl Deref for FileBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // `len` never passes the end of the buffer but while it is held elsewhere for a moment
+        // ([`Bytes::rehomed`]); the whole buffer, then empty, keeps this panic-free.
+        self.buf.get(..self.len).unwrap_or(&self.buf)
     }
 }
 

@@ -21,7 +21,9 @@ Each open document holds a `cleonpdf_cos::Document`: the object graph plus a cop
    share all unchanged data, so a snapshot is cheap — this is what makes 100 levels of undo
    affordable on a 200 MB file.
 2. After every edit the **working file** is produced by an incremental write: the original bytes
-   plus one appended revision.
+   plus one appended revision. From 16 MB the revision is written after the file in the file's own
+   buffer, which the undo history shares, so an edited file is held in memory once (gap 13); where
+   anything else still holds that buffer, the working file is a copy.
 3. The view is refreshed from those bytes, so **what you see is exactly what Save will write**.
 4. Saving rebases onto the written bytes, so the next save appends only new edits.
 

@@ -137,7 +137,7 @@ fn reopened_incremental_and_renumbered_sources_get_fresh_discovery() {
     let renumbered = full.get(full.root().unwrap()).as_dict().unwrap().reference(b"Unknown").unwrap();
     assert_ne!(renumbered.num, 4);
     assert_eq!(cache.timestamp_candidates(&full), vec![renumbered]);
-    let reopened_same_bytes = Document::open(full.bytes().clone()).unwrap();
+    let reopened_same_bytes = Document::open(full.file()).unwrap();
     assert_ne!(full.source_identity(), reopened_same_bytes.source_identity());
     assert_eq!(cache.timestamp_candidates(&reopened_same_bytes), vec![renumbered]);
     assert_eq!(scans(&cache), 4);
@@ -147,7 +147,7 @@ fn reopened_incremental_and_renumbered_sources_get_fresh_discovery() {
 fn discovery_retains_neither_document_bytes_nor_old_sources() {
     let cache = DigestCache::default();
     let doc = fixture(&[STAMP]);
-    let bytes = Arc::downgrade(doc.bytes());
+    let bytes = Arc::downgrade(doc.buffer());
     let source = doc.source_identity();
     cache.timestamp_candidates(&doc);
     drop(doc);
@@ -163,7 +163,7 @@ fn discovery_retains_neither_document_bytes_nor_old_sources() {
 #[test]
 fn reconstructed_and_unreadable_objects_are_not_cached_as_complete() {
     let doc = fixture(&[STAMP]);
-    let mut damaged = doc.bytes().as_ref().clone();
+    let mut damaged = doc.bytes().to_vec();
     damaged[0] = b'!';
     let repaired = Document::open(Arc::new(damaged)).unwrap();
     assert!(!repaired.repair_log().is_empty());

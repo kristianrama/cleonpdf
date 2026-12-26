@@ -335,6 +335,9 @@ fn edits_update_view_data_and_mark_dirty() {
 #[test]
 fn metadata_edit_keeps_the_renderer_without_changing_page_content() {
     let (mut s, id) = session_with(1);
+    // Below the size from which the working file is written in place: from there, a metadata edit
+    // lets the renderer go too, so that the file is held once (`an_edited_file_is_held_once`).
+    s.doc_mut(id).unwrap().in_place_from = usize::MAX;
     let request = cleonpdf_render::RenderRequest { page: 0, kind: cleonpdf_render::RequestKind::Pixels, scale: 1.0, ..Default::default() };
     let render = |session: &Session| {
         let doc = session.get(id).unwrap();
@@ -363,6 +366,9 @@ fn metadata_edit_keeps_the_renderer_without_changing_page_content() {
 #[test]
 fn metadata_edits_and_history_reuse_the_render_pool() {
     let (mut s, id) = session_with(1);
+    // Below the size from which the working file is written in place: from there, a metadata edit
+    // lets the renderer go too, so that the file is held once (`an_edited_file_is_held_once`).
+    s.doc_mut(id).unwrap().in_place_from = usize::MAX;
     let pixels = shown(&s, id, 0).rgba;
     let doc = s.get(id).unwrap();
     let stats = doc.renderer.stats();
@@ -5006,27 +5012,170 @@ fn fonts_added_by_a_content_edit_show_after_refresh_fonts() {
     assert_eq!(format!("{:?}", session.get(id).unwrap().info.fonts), fonts);
 }
 
-/// Gap 13: every edit writes a new working file (the original plus one revision). Before the
-/// next one is written, the current one is let go of by the working bytes, the display bytes and
-/// the renderer: on a 1 GiB file, keeping it is a whole extra gigabyte at the peak of each edit.
+/// The buffers that hold the states of `id` (current and undo history) and its working file.
+fn buffers(s: &Session, id: DocId) -> Vec<*const Vec<u8>> {
+    let doc = s.get(id).unwrap();
+    let e = doc.editor.as_ref().unwrap();
+    let mut files: Vec<*const Vec<u8>> =
+        e.undo.iter().chain(&e.redo).map(|x| &x.1).chain([&e.cos]).map(|c| Arc::as_ptr(c.buffer())).chain([Arc::as_ptr(&doc.bytes)]).collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// Gap 13: the working file is the file followed by a revision with the edits. It was a second
+/// copy of the file, beside the file the editor and the undo history read; it is now written after
+/// the file in the file's own buffer, so an edited file is held once. Every kind of refresh does
+/// it, undo and redo too, and the working file holds only the latest revision.
+#[test]
+fn an_edited_file_is_held_once() {
+    let (mut s, id) = session_with(3);
+    let file = s.get(id).unwrap().bytes.to_vec();
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let text = AddedText { text: "added".into(), rect: [20.0, 20.0, 200.0, 60.0], ..Default::default() };
+    let edits = [
+        Edit::RotatePages { pages: vec![1], degrees: 90 },
+        Edit::SetInfo { key: "Title".into(), value: "Report".into() },
+        Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: "note".into(), author: "Test".into() }),
+        Edit::AddText { page: 2, text },
+    ];
+    let check = |s: &Session| {
+        let doc = s.get(id).unwrap();
+        let cos = &doc.editor.as_ref().unwrap().cos;
+        assert_eq!(buffers(s, id).len(), 1, "one buffer for the file, its history and the working file");
+        assert!(cos.bytes() == &file[..] && Arc::ptr_eq(&doc.bytes, &doc.display));
+        let expected = if cos.is_modified() { cleonpdf_cos::write_incremental(cos, &working_options(&doc.edited_at)).unwrap() } else { file.clone() };
+        assert!(*doc.bytes == expected, "the file and the latest revision only");
+        let _ = shown(s, id, 1);
+    };
+    for edit in edits {
+        s.apply(id, edit).unwrap();
+        check(&s);
+    }
+    let doc = s.get(id).unwrap();
+    let mut fresh = Session::default();
+    let other = fresh.open("a.pdf", None, doc.bytes.clone(), None).unwrap();
+    let info = &fresh.get(other).unwrap().info;
+    assert!(info.pages[1].rotation == 90 && info.title.as_deref() == Some("Report") && info.annotations.len() == 1);
+    // Let go of, or the next working file would be a copy (see the next tests).
+    drop(fresh);
+    for _ in 0..4 {
+        s.undo(id).unwrap();
+        check(&s);
+    }
+    assert_eq!(*s.get(id).unwrap().bytes, file, "no edits: the file alone");
+    for _ in 0..4 {
+        s.redo(id).unwrap();
+        check(&s);
+    }
+    assert_eq!(s.get(id).unwrap().info.pages[1].rotation, 90);
+}
+
+/// Saving, editing after a save, undoing back past it (where the file saved since stays, for the
+/// states after it) and Revert all keep to the file each state was made from.
+#[test]
+fn edits_in_place_across_saves_undo_and_revert() {
+    let (mut s, id) = session_with(2);
+    let rotations = |s: &Session| s.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let mut saved = Vec::new();
+    s.save(id, false, None, |b| {
+        saved = b.to_vec();
+        Ok::<(), String>(())
+    })
+    .unwrap();
+    assert_eq!(buffers(&s, id).len(), 1);
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    assert_eq!(buffers(&s, id).len(), 1, "the history from before the save stays on the saved file");
+    assert!(s.get(id).unwrap().bytes.starts_with(&saved) && s.get(id).unwrap().saved_bytes() == &saved[..]);
+    s.undo(id).unwrap();
+    assert_eq!(rotations(&s), [90, 0]);
+    // Back past the save: that state's file is the beginning of the saved one, which the states
+    // after it need whole.
+    s.undo(id).unwrap();
+    assert_eq!(rotations(&s), [0, 0]);
+    let _ = shown(&s, id, 0);
+    assert_eq!(*s.save_bytes(id).unwrap(), fixture(2), "saving it writes that file, not the newer one it is the beginning of");
+    s.redo(id).unwrap();
+    s.redo(id).unwrap();
+    assert_eq!(rotations(&s), [90, 90]);
+    assert!(s.get(id).unwrap().bytes.starts_with(&saved));
+    s.revert(id).unwrap();
+    assert_eq!(rotations(&s), [90, 0], "back to what was saved");
+    let doc = s.get(id).unwrap();
+    assert!(*doc.bytes == saved && buffers(&s, id).len() == 1);
+    let _ = shown(&s, id, 0);
+    // An edit made back before the save gives up the states after it, and the saved file with them.
+    let (mut s, id) = session_with(2);
+    let rotations = |s: &Session| s.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    s.save(id, false, None, |_| Ok::<(), String>(())).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    s.undo(id).unwrap();
+    s.undo(id).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 180 }).unwrap();
+    assert_eq!(rotations(&s), [0, 180]);
+    let doc = s.get(id).unwrap();
+    assert!(doc.bytes.starts_with(&fixture(2)) && buffers(&s, id).len() == 1);
+    let _ = shown(&s, id, 1);
+}
+
+/// While something else holds the working file (a page clipboard, a snapshot being written), the
+/// next one is made as a copy, and what holds the old one keeps it unchanged.
+#[test]
+fn a_working_file_held_elsewhere_is_left_as_it_is() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let held = s.get(id).unwrap().bytes.clone();
+    let before = held.to_vec();
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    assert_eq!(*held, before);
+    let doc = s.get(id).unwrap();
+    assert!(!Arc::ptr_eq(&doc.bytes, &held) && doc.info.pages.iter().all(|p| p.rotation == 90));
+    let _ = shown(&s, id, 1);
+    // Let go of, the next edit is written in place again.
+    drop(held);
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 180 }).unwrap();
+    assert_eq!(buffers(&s, id).len(), 1);
+}
+
+/// Before the next working file is written, the current one is let go of by the working bytes, the
+/// display bytes and the renderer, whose threads stop: until they have, it can't be written in the
+/// same buffer.
 #[test]
 fn the_working_file_is_let_go_of_before_the_next_is_written() {
     let (mut s, id) = session_with(2);
     s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let _ = shown(&s, id, 1);
     let doc = s.doc_mut(id).unwrap();
-    let (working, original) = (Arc::downgrade(&doc.bytes), doc.editor.as_ref().unwrap().cos.bytes().clone());
-    assert!(!Arc::ptr_eq(&doc.bytes, &original), "an edited working file is a buffer of its own");
+    let working = Arc::downgrade(&doc.bytes);
     Session::release_working(doc);
-    assert!(Arc::ptr_eq(&doc.bytes, &original) && Arc::ptr_eq(&doc.display, &original));
-    // The old renderer's workers let go of the file when they exit, just after.
+    assert!(doc.bytes.is_empty() && doc.display.is_empty() && doc.retiring.is_some());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while working.upgrade().is_some() {
-        assert!(std::time::Instant::now() < deadline, "the working file is still held");
+    while doc.retiring.as_mut().is_some_and(|r| r.running() > 0) {
+        assert!(std::time::Instant::now() < deadline, "the render threads did not stop");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    // The refresh that follows brings everything back.
+    // The editor and its history alone hold the file now.
+    let e = doc.editor.as_ref().unwrap();
+    assert!(working.upgrade().is_some_and(|w| Arc::ptr_eq(&w, e.cos.buffer())));
+    // The refresh that follows brings everything back, in the same buffer.
     Session::refresh(doc).unwrap();
+    assert_eq!(buffers(&s, id).len(), 1);
     assert_eq!(s.get(id).unwrap().info.pages[1].rotation, 90);
+    let _ = shown(&s, id, 1);
+}
+
+/// Where a refresh fails after the working file was let go of, the file as last saved is shown
+/// rather than nothing (a copy of it: its buffer goes on with the working file let go of).
+#[test]
+fn a_failed_refresh_shows_the_file_as_last_saved() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let doc = s.doc_mut(id).unwrap();
+    Session::release_working(doc);
+    Session::show_released(doc);
+    assert!(*doc.bytes == fixture(2) && *doc.display == fixture(2));
     let _ = shown(&s, id, 1);
 }
 
@@ -5045,7 +5194,7 @@ fn saving_writes_the_working_file_itself() {
     assert_eq!(saved.unwrap(), Saved { bytes: working.len(), incremental: true, redraw: false });
     let doc = s.get(id).unwrap();
     assert!(!doc.dirty && doc.path.as_deref() == Some("/tmp/a.pdf"));
-    assert!(Arc::ptr_eq(&doc.bytes, &working) && Arc::ptr_eq(&doc.saved_bytes(), &working), "one copy, shown and edited");
+    assert!(Arc::ptr_eq(&doc.bytes, &working) && std::ptr::eq(doc.saved_bytes(), &working[..]), "one copy, shown and edited");
     let _ = shown(&s, id, 1);
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     assert!(s.save_bytes(id).unwrap().starts_with(&working), "the next save is appended to this one");
@@ -5062,6 +5211,11 @@ fn saving_writes_the_working_file_itself() {
     })
     .unwrap();
     assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+    // Then the document goes on from the file made, which nothing else holds any more (the undo
+    // history keeps the file it was made from: the new one doesn't begin with it).
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 180 }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(Arc::ptr_eq(&doc.bytes, doc.editor.as_ref().unwrap().cos.buffer()));
 }
 
 /// Everything derived from the document (comments, fields, added content) still fits after a save
@@ -5129,7 +5283,7 @@ fn a_change_waits_for_the_save_in_progress() {
     let doc = s.get(id).unwrap();
     assert!(!s.is_saving(id) && doc.dirty && doc.path.as_deref() == Some("/tmp/a.pdf"));
     let written = written.lock().unwrap().clone();
-    assert!(*doc.saved_bytes() == written && doc.bytes.len() > written.len());
+    assert!(doc.saved_bytes() == &written[..] && doc.bytes.len() > written.len());
     s.revert(id).unwrap();
     assert_eq!(s.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>(), [0, 90], "back to what was saved");
 }
@@ -5213,7 +5367,7 @@ fn undo_history_does_not_keep_a_file_for_each_save() {
     }
     let files = |s: &Session| {
         let e = s.get(id).unwrap().editor.as_ref().unwrap();
-        let mut files: Vec<*const Vec<u8>> = e.undo.iter().chain(&e.redo).map(|x| &x.1).chain([&e.cos]).map(|c| Arc::as_ptr(c.bytes())).collect();
+        let mut files: Vec<*const Vec<u8>> = e.undo.iter().chain(&e.redo).map(|x| &x.1).chain([&e.cos]).map(|c| Arc::as_ptr(c.buffer())).collect();
         files.sort();
         files.dedup();
         files.len()

@@ -160,6 +160,25 @@ pub struct DocId(pub u64);
 /// Undo/redo depth. Snapshots share unchanged data, so this is memory-cheap.
 const MAX_UNDO: usize = 100;
 
+/// Files from this size are edited with one copy of them in memory (gap 13): the working file is
+/// written after the file in the file's own buffer ([`cleonpdf_cos::Document::extend_in_place`]).
+/// It needs the renderer of the old working file to let go of it, so from here metadata edits
+/// replace the renderer too. Smaller files get a working file of their own, as a copy costs little
+/// there. The engine's own tests edit every file in place.
+#[cfg(not(test))]
+const IN_PLACE_FROM: usize = 16 * 1024 * 1024;
+#[cfg(test)]
+const IN_PLACE_FROM: usize = 0;
+
+/// How long an edit waits for the render threads of the working file it let go of to stop, before
+/// it gives up on writing in place and makes the working file as a copy. Idle threads stop at once;
+/// one in the middle of a page stops at its next drawing operator. Tests wait as long as it takes
+/// on a stalled machine, which costs nothing when the threads stop at once.
+#[cfg(not(test))]
+const IN_PLACE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(test)]
+const IN_PLACE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The passwords that go with one state of a document (protection can change them).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Keys {
@@ -429,6 +448,11 @@ pub struct Document {
     snapshot_generation: u64,
     /// `bytes` are the current state's: not while they are let go of, nor after a failed refresh.
     bytes_current: bool,
+    /// The threads of the renderer last let go of, which still hold the working file until they
+    /// stop ([`Session::release_working`]).
+    retiring: Option<cleonpdf_render::Retiring>,
+    /// [`IN_PLACE_FROM`], for this document (tests try the other side of it).
+    in_place_from: usize,
     /// When the last edit, undo or redo was made, as the working file's `/ModDate` says it.
     edited_at: Option<String>,
     /// Why the document cannot be edited (e.g. encryption), if so.
@@ -859,8 +883,14 @@ impl Document {
 
     /// The file as last opened or saved, without unsaved edits: what an incremental save appends
     /// to.
-    pub fn saved_bytes(&self) -> Arc<Vec<u8>> {
-        self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.cos.bytes().clone())
+    pub fn saved_bytes(&self) -> &[u8] {
+        self.editor.as_ref().map_or(&self.bytes[..], |e| e.cos.bytes())
+    }
+
+    /// The buffer [`Self::saved_bytes`] begin, which may go on with the working file. While it
+    /// is held, it and their length tell this saved file from any other.
+    pub fn saved_buffer(&self) -> &Arc<Vec<u8>> {
+        self.editor.as_ref().map_or(&self.bytes, |e| e.cos.buffer())
     }
 
     /// The bytes to save, when they are at hand and need not be made.
@@ -868,10 +898,14 @@ impl Document {
         let Some(editor) = self.editor.as_ref() else { return Some(self.bytes.clone()) };
         if self.must_be_rewritten() {
             None
+        } else if self.bytes_current {
+            Some(self.bytes.clone())
         } else if !editor.cos.is_modified() {
-            Some(editor.cos.bytes().clone())
+            // The file itself, unless its buffer goes on with a working file.
+            let file = editor.cos.buffer();
+            (file.len() == editor.cos.bytes().len()).then(|| file.clone())
         } else {
-            self.bytes_current.then(|| self.bytes.clone())
+            None
         }
     }
 
@@ -3541,6 +3575,8 @@ impl Session {
             generation: 0,
             snapshot_generation: 0,
             bytes_current: false,
+            retiring: None,
+            in_place_from: IN_PLACE_FROM,
             edited_at: None,
             read_only_reason,
             form: Arc::new(form),
@@ -3762,14 +3798,8 @@ impl Session {
         let doc = self.doc_mut(id)?;
         doc.edited_at = edited_at;
         doc.edit_notices.clear();
-        // A state from before a save gets its own version of the file back: let go of the working
-        // file before that copy is made.
-        if doc.editor.as_ref().and_then(|e| e.undo.last()).is_some_and(|s| s.1.is_parked()) {
-            Self::release_working(doc);
-        }
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, mut prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
-        prev.unpark(editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1));
+        let (label, prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         editor.redo.push((label.clone(), current, current_keys, scope));
@@ -3785,14 +3815,8 @@ impl Session {
         let doc = self.doc_mut(id)?;
         doc.edited_at = edited_at;
         doc.edit_notices.clear();
-        // A state from before a save gets its own version of the file back: let go of the working
-        // file before that copy is made.
-        if doc.editor.as_ref().and_then(|e| e.redo.last()).is_some_and(|s| s.1.is_parked()) {
-            Self::release_working(doc);
-        }
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, mut next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
-        next.unpark(editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1));
+        let (label, next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         editor.undo.push((label.clone(), current, current_keys, scope));
@@ -3822,21 +3846,21 @@ impl Session {
         if scope == Scope::Content {
             return Self::refresh_content(doc, None);
         }
-        // Metadata edits keep the renderer, which holds the working file anyway.
-        if scope != Scope::Metadata {
+        // Metadata edits keep the renderer, which holds the working file anyway, unless the next
+        // working file is written in its place.
+        let released = scope != Scope::Metadata || Self::edits_in_place(doc);
+        if released {
             Self::release_working(doc);
         }
-        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         // Comment edits, and form edits (a script may change annotation properties), may change
         // annotation dictionaries, invalidating cached appearances.
-        if matches!(scope, Scope::Comments | Scope::Form) {
+        if matches!(scope, Scope::Comments | Scope::Form)
+            && let Some(editor) = doc.editor.as_mut()
+        {
             editor.appearances.clear();
         }
-        let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &working_options(&doc.edited_at)).map_err(|e| EditError::Write(e.to_string()))?)
-        } else {
-            editor.cos.bytes().clone()
-        };
+        let bytes = Self::write_working(doc)?;
+        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         if scope == Scope::Metadata {
             // Read the way the full inspection reads them (NULs and spaces trimmed, empty is
             // none), so editing one entry doesn't change how the others display.
@@ -3850,6 +3874,10 @@ impl Session {
             doc.info.file_size = bytes.len();
             if !doc.signatures.is_empty() {
                 doc.signatures = signatures_of(&editor.cos, &bytes, &doc.trust, &doc.sig_cache);
+            }
+            if released {
+                doc.display = display_bytes(Some(editor), &bytes);
+                doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), doc.config.clone());
             }
             doc.bytes = bytes;
             doc.bytes_current = true;
@@ -3921,18 +3949,14 @@ impl Session {
     /// appearances are kept: content edits leave every annotation dictionary alone.
     fn refresh_content(doc: &mut Document, edit: Option<&Edit>) -> Result<(), EditError> {
         Self::release_working(doc);
-        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         // A script may have laid an XFA form out again (rows added, subforms shown).
         if doc.xfa.is_some()
-            && let Some(report) = cleonpdf_xfa::existing_layout(&editor.cos)
+            && let Some(report) = doc.editor.as_ref().and_then(|e| cleonpdf_xfa::existing_layout(&e.cos))
         {
             doc.xfa = Some(report);
         }
-        let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &working_options(&doc.edited_at)).map_err(|e| EditError::Write(e.to_string()))?)
-        } else {
-            editor.cos.bytes().clone()
-        };
+        let bytes = Self::write_working(doc)?;
+        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         // The edit must still leave a file the viewer can open; anything else rolls back above.
         cleonpdf_render::check_pages(bytes.clone(), doc.password.as_deref(), doc.info.pages.len()).map_err(|e| EditError::Reopen(e.to_string()))?;
         let (touches_added, touches_marks) = Self::content_refresh_lists(edit);
@@ -3954,27 +3978,87 @@ impl Session {
         Ok(())
     }
 
-    /// Let go of the working file before the next one is written (gap 13). The working file is
-    /// the original plus one appended revision, so on a 1 GiB file keeping the old one (in the
-    /// working bytes, the display bytes and the renderer) while writing the new one held three
-    /// copies at once; this keeps two. Until the refresh finishes, the working and display bytes
-    /// are the original's (already held by the editor, so free) and the renderer draws nothing.
+    /// Let go of the working file before the next one is written (gap 13): the working bytes, the
+    /// display bytes and the renderer, whose threads let go of it as they stop. The working file
+    /// is the file plus one appended revision; from [`IN_PLACE_FROM`] the next one is written in
+    /// the same buffer, which only works once nothing else holds it, and below that keeping the
+    /// old one while writing the new one would still hold one more copy at the peak. Until the
+    /// refresh finishes, the working and display bytes are empty and the renderer draws nothing.
     /// A failed edit rolls back and refreshes again, which replaces all three; where a refresh
-    /// still fails, [`Self::show_released`] draws the original rather than nothing. Save writes
-    /// from the editor, never from these.
+    /// still fails, [`Self::show_released`] draws the file as last saved rather than nothing. Save
+    /// writes from the editor, never from these.
     fn release_working(doc: &mut Document) {
-        let Some(original) = doc.editor.as_ref().map(|e| e.cos.bytes().clone()) else { return };
-        // Dropping the pool stops its workers; each lets go of the file when it exits.
-        doc.renderer = RenderPool::new_inline(Arc::new(Vec::new()), doc.config.clone());
+        if doc.editor.is_none() {
+            return;
+        }
+        let none = Arc::new(Vec::new());
+        let old = std::mem::replace(&mut doc.renderer, RenderPool::new_inline(none.clone(), doc.config.clone()));
+        doc.retiring = Some(old.retire());
         doc.bytes_current = false;
-        doc.display = original.clone();
-        doc.bytes = original;
+        doc.display = none.clone();
+        doc.bytes = none;
     }
 
-    /// After a refresh failed: draw the display bytes it left (the original, once released),
-    /// so the page still shows a document.
+    /// After a refresh failed: draw the file as last saved (a copy, if its buffer goes on with a
+    /// working file) when the working file is let go of, so the page still shows a document.
     fn show_released(doc: &mut Document) {
+        if !doc.bytes_current
+            && let Some(editor) = doc.editor.as_ref()
+        {
+            let file = editor.cos.file();
+            doc.display = file.clone();
+            doc.bytes = file;
+        }
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), doc.config.clone());
+    }
+
+    /// Whether the working file of `doc` is written in its file's own buffer ([`IN_PLACE_FROM`]).
+    fn edits_in_place(doc: &Document) -> bool {
+        doc.editor.as_ref().is_some_and(|e| e.cos.bytes().len() >= doc.in_place_from)
+    }
+
+    /// The working file of the current state: the file followed by a revision with its edits, or
+    /// the file alone without edits. From [`IN_PLACE_FROM`] it is written after the file in the
+    /// file's own buffer, which the undo history keeps sharing, once the threads of the renderer
+    /// let go of are gone; if anything else still holds the buffer, or a state of the history needs
+    /// more of it (an undo back past a save), it is a copy, as below that size. Call after
+    /// [`Self::release_working`].
+    fn write_working(doc: &mut Document) -> Result<Arc<Vec<u8>>, EditError> {
+        let in_place = Self::edits_in_place(doc);
+        let opts = working_options(&doc.edited_at);
+        let Some(editor) = doc.editor.as_mut() else { return Ok(doc.bytes.clone()) };
+        let failed = |e: cleonpdf_cos::CosError| EditError::Write(e.to_string());
+        let tail = if editor.cos.is_modified() {
+            match cleonpdf_cos::write_incremental_tail(&editor.cos, &opts).map_err(failed)? {
+                Some(tail) => tail,
+                // A repaired file, changed encryption, a redaction: written whole.
+                None => return write_full(&editor.cos, &opts).map(Arc::new).map_err(failed),
+            }
+        } else {
+            Vec::new()
+        };
+        if in_place {
+            // Counted in naps: the web build has no clock, and no render threads to wait for.
+            let nap = std::time::Duration::from_millis(1);
+            let mut waited = std::time::Duration::ZERO;
+            while !cfg!(target_arch = "wasm32") && waited < IN_PLACE_WAIT && doc.retiring.as_mut().is_some_and(|r| r.running() > 0) {
+                std::thread::sleep(nap);
+                waited = waited.saturating_add(nap);
+            }
+            doc.retiring = None;
+            let others = editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1);
+            if let Some(file) = editor.cos.extend_in_place(others, &tail, std::time::Duration::ZERO) {
+                return Ok(file);
+            }
+        }
+        if tail.is_empty() {
+            return Ok(editor.cos.file());
+        }
+        let file = editor.cos.bytes();
+        let mut working = Vec::with_capacity(file.len().saturating_add(tail.len()));
+        working.extend_from_slice(file);
+        working.extend_from_slice(&tail);
+        Ok(Arc::new(working))
     }
 
     /// Rebuild working bytes, inspection and renderer from the current edit state.
@@ -3985,18 +4069,14 @@ impl Session {
             editor.appearances.clear();
         }
         Self::release_working(doc);
-        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         // A script may have laid an XFA form out again (rows added, subforms shown).
         if doc.xfa.is_some()
-            && let Some(report) = cleonpdf_xfa::existing_layout(&editor.cos)
+            && let Some(report) = doc.editor.as_ref().and_then(|e| cleonpdf_xfa::existing_layout(&e.cos))
         {
             doc.xfa = Some(report);
         }
-        let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &working_options(&doc.edited_at)).map_err(|e| EditError::Write(e.to_string()))?)
-        } else {
-            editor.cos.bytes().clone()
-        };
+        let bytes = Self::write_working(doc)?;
+        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         let info = inspect(bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
         // Keep the user's layer choices where the layers still exist.
         let mut info = info;
@@ -4037,6 +4117,9 @@ impl Session {
         // can show an object the rebuilt graph leaves out (PdfCraft #6759). A signed one keeps
         // its bytes.
         let rewrite = doc.must_be_rewritten();
+        if !rewrite && !editor.cos.is_modified() {
+            return Ok(editor.cos.file());
+        }
         let opts = SaveOptions { mod_date: self.now().map(cleonpdf_cos::pdf_date), ..SaveOptions::default() };
         let write = |cos: &cleonpdf_cos::Document| if rewrite { write_full(cos, &opts) } else { write_incremental(cos, &opts) };
         guard(|| write(&editor.cos)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
@@ -4268,7 +4351,6 @@ impl Session {
     pub fn revert(&mut self, id: DocId) -> Result<(), EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
-        let base = editor.cos.bytes().clone();
         // The saved file opens with the passwords of the state that was saved: try the current
         // ones, then each earlier state's.
         let mut candidates = vec![editor.keys.clone()];
@@ -4276,7 +4358,7 @@ impl Session {
         candidates.push(Keys::default());
         let (cos, keys) = candidates
             .into_iter()
-            .find_map(|k| cleonpdf_cos::Document::open_with_password(base.clone(), k.reopen.as_deref()).ok().map(|c| (c, k)))
+            .find_map(|k| editor.cos.reopen(k.reopen.as_deref()).ok().map(|c| (c, k)))
             .ok_or_else(|| EditError::Reopen("the saved file can't be opened".into()))?;
         editor.cos = cos;
         editor.keys = keys;

@@ -34,7 +34,10 @@ let bytes = write_full(&doc, &SaveOptions::default())?;         // garbage-colle
 ```
 
 Both writers **return the bytes**; the caller decides where they go, which is what lets the engine
-produce a working file in memory after every edit and keep saving atomic.
+produce a working file in memory after every edit and keep saving atomic. `write_incremental_tail` returns only
+the appended revision, and `Document::extend_in_place` writes it after the file in the file's own
+buffer, keeping the given undo states on it: a working file without a second copy. A document's
+`bytes()` are always its own file, even when its buffer goes on after them.
 
 Useful alongside: `doc.repair_log()` (what was reconstructed),
 `doc.rebuilt_with_unsettled_generations()` (a rebuild met two generations of one object number;

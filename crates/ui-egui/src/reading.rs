@@ -376,7 +376,9 @@ mod store {
 
     /// The mark of an open document, with what it was made from.
     struct Marked {
+        /// The buffer the saved file begins, and the file's length.
         bytes: Weak<Vec<u8>>,
+        len: usize,
         path: String,
         mark: FileMark,
         inode: Option<u64>,
@@ -439,12 +441,12 @@ mod store {
 
         /// The mark and file number of open document `doc`, made again only after its file was
         /// saved or reloaded.
-        fn mark(&mut self, doc: DocId, bytes: &Arc<Vec<u8>>, path: &str) -> (FileMark, Option<u64>) {
-            if let Some(m) = self.marks.get(&doc).filter(|m| m.bytes.as_ptr() == Arc::as_ptr(bytes) && m.path == path) {
+        fn mark(&mut self, doc: DocId, buffer: &Arc<Vec<u8>>, saved: &[u8], path: &str) -> (FileMark, Option<u64>) {
+            if let Some(m) = self.marks.get(&doc).filter(|m| m.bytes.as_ptr() == Arc::as_ptr(buffer) && m.len == saved.len() && m.path == path) {
                 return (m.mark, m.inode);
             }
-            let (mark, inode) = (FileMark::of(bytes), inode(path));
-            self.marks.insert(doc, Marked { bytes: Arc::downgrade(bytes), path: path.to_string(), mark, inode });
+            let (mark, inode) = (FileMark::of(saved), inode(path));
+            self.marks.insert(doc, Marked { bytes: Arc::downgrade(buffer), len: saved.len(), path: path.to_string(), mark, inode });
             (mark, inode)
         }
 
@@ -519,7 +521,7 @@ mod store {
         /// Take view `index` back to where the reader left `path`, if that is known.
         pub(crate) fn restore_place(&mut self, index: usize, path: &str) {
             let path = absolute(path);
-            let mark = self.views.get(index).and_then(|v| self.session.get(v.id)).map(|d| FileMark::of(&d.saved_bytes()));
+            let mark = self.views.get(index).and_then(|v| self.session.get(v.id)).map(|d| FileMark::of(d.saved_bytes()));
             let Some(place) = self.reading.find(&path, mark) else { return };
             if let Some(view) = self.views.get_mut(index) {
                 view.restore_position(place.at);
@@ -541,7 +543,7 @@ mod store {
             let Some(view) = self.views.get(index) else { return };
             let (Some(doc), Some(at)) = (self.session.get(view.id), view.reading_position()) else { return };
             let Some(path) = doc.path.as_deref().map(absolute) else { return };
-            let (mark, inode) = self.reading.mark(view.id, &doc.saved_bytes(), &path);
+            let (mark, inode) = self.reading.mark(view.id, doc.saved_buffer(), doc.saved_bytes(), &path);
             self.reading.record(Place { path, at, mark: Some(mark), inode });
         }
 

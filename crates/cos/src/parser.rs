@@ -409,13 +409,14 @@ pub fn parse_indirect(data: &[u8], offset: usize, resolve_length: &dyn Fn(ObjRef
 }
 
 /// [`parse_indirect`] for a document's own bytes: stream data points into `data` instead of
-/// being copied out of it.
+/// being copied out of it. Only the file's own bytes are read, never what its buffer holds after
+/// them.
 pub(crate) fn parse_indirect_shared(
-    data: &Arc<Vec<u8>>,
+    data: &crate::bytes::FileBytes,
     offset: usize,
     resolve_length: &dyn Fn(ObjRef) -> Option<i64>,
 ) -> Result<(ObjRef, Object), CosError> {
-    parse_indirect_in(data, Some(data), offset, resolve_length)
+    parse_indirect_in(data, Some(data.buffer()), offset, resolve_length)
 }
 
 fn parse_indirect_in(
