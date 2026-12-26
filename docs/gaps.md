@@ -360,8 +360,10 @@ update the numbers.
   the next was written. Edits now let go of it first: five edits peak at 2.1 GiB (8.5 s, was 16 s).
   Saving peaked at three copies and left one more in memory for each save, in the undo history;
   since 2026-12-25 it peaks at two, however many saves (measured on a 480 MB file: one save 1.46 → 0.99
-  GiB, four 2.86 → 0.99). Signing, saving on the web and an undo back past a save can still need
-  three, and display appearances for comments without one add a copy. A 100,000-page file (28 MB)
+  GiB, four 2.86 → 0.99). A save after an edit writes the working file itself,
+  only its new end where the disk clones files (APFS, Btrfs, XFS: 1 KB written instead of 503 MB),
+  and files from 16 MB are saved in the background. Signing and an undo back past a save can still
+  need three copies, and display appearances for comments without one add a copy. A 100,000-page file (28 MB)
   opens at 403 MiB in 5.5 s and each edit re-inspects it for ≈ 5 s.
 - **Blocked part:** reading a GB file from disk on demand (`ByteSource`) needs every reader to
   take ranges, but the `hayro` renderer parses one contiguous buffer (`Pdf::new(PdfData)`), so it

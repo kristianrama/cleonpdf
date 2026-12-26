@@ -165,6 +165,29 @@ fn saving_or_closing_clears_the_entry_and_nothing_is_written_for_clean_documents
     let _ = std::fs::remove_file(out);
 }
 
+/// The snapshot taken every minute is written while the app goes on, and saving right then still
+/// leaves nothing to recover.
+#[test]
+fn the_periodic_autosave_writes_beside_the_app() {
+    let s = store("periodic");
+    let mut h = harness(s.clone());
+    h.state_mut().open_bytes("a.pdf", None, fixture(2)).unwrap();
+    let out = s.dir().with_extension("saved.pdf");
+    h.state_mut().save_override = Some(out.to_string_lossy().into_owned());
+    for save_at_once in [false, true] {
+        h.state_mut().apply_edit(Edit::RotatePages { pages: vec![0], degrees: 90 });
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + cleonpdf_ui_egui::AUTOSAVE_SECS + 1.0);
+        h.step();
+        h.input_mut().time = None;
+        if !save_at_once {
+            support::wait_until(&mut h, "the snapshot", |_| s.list().len() == 1);
+        }
+        assert!(h.state_mut().save_active(cleonpdf_ui_egui::SaveTarget::InPlace));
+        assert_eq!(files_in(&s), 0, "saved: nothing to recover");
+    }
+    let _ = std::fs::remove_file(out);
+}
+
 #[test]
 fn quitting_cleanly_leaves_nothing_behind() {
     let s = store("quit");

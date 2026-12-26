@@ -1691,6 +1691,7 @@
 	Copy or cut pages first	Първо копирайте или изрежете страници
 	Couldn't save {name}: {e}	{name} не можа да бъде записан: {e}
 	Saved {name}	Записан: {name}
+	Saving {name}…	Записване на {name}…
 	Saved, but reopening failed: {e}	Записано, но повторното отваряне не бе успешно: {e}
 	Downloaded {name}	Изтеглен: {name}
 	Couldn't download {name}: {e}	{name} не можа да бъде изтеглен: {e}

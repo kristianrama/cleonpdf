@@ -1217,7 +1217,10 @@ mod transport_tests {
     fn only_so_many_connections_may_wait_to_authenticate() {
         use std::io::{BufReader, Write};
         let (_control, client) = super::attach(&egui::Context::default());
-        let ep = super::serve_with(client, TEST_LIMITS).unwrap();
+        // Several exchanges fit in this deadline even on a stalled machine: 300 ms passed once on
+        // CI's Mac before the second connection had authenticated.
+        let limits = super::Limits { auth_deadline: std::time::Duration::from_secs(3), ..TEST_LIMITS };
+        let ep = super::serve_with(client, limits).unwrap();
         let auth = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "auth", "params": { "token": ep.token } });
         let first = connect(ep.port);
         let second = connect(ep.port);
@@ -1242,7 +1245,7 @@ mod transport_tests {
         // The first was closed at the deadline (its place freed on that way out too): after it,
         // another connection is admitted even though the first never authenticated.
         drop(first);
-        std::thread::sleep(TEST_LIMITS.auth_deadline + std::time::Duration::from_millis(100));
+        std::thread::sleep(limits.auth_deadline + std::time::Duration::from_millis(100));
         let fifth = connect(ep.port);
         let mut r5 = BufReader::new(fifth.try_clone().unwrap());
         let mut w5 = fifth.try_clone().unwrap();

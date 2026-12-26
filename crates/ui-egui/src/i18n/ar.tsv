@@ -1724,6 +1724,7 @@
 	Copy or cut pages first	انسخ صفحات أو قصها أولًا
 	Couldn't save {name}: {e}	تعذّر حفظ {name}: {e}
 	Saved {name}	تم حفظ {name}
+	Saving {name}…	جارٍ حفظ {name}…
 	Saved, but reopening failed: {e}	تم الحفظ، لكن فشلت إعادة الفتح: {e}
 	Downloaded {name}	تم تنزيل {name}
 	Couldn't download {name}: {e}	تعذّر تنزيل {name}: {e}

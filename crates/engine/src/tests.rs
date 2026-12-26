@@ -5030,28 +5030,141 @@ fn the_working_file_is_let_go_of_before_the_next_is_written() {
     let _ = shown(&s, id, 1);
 }
 
-/// Gap 13: when the new file is handed over to be written, only it and the last saved one are left.
+/// Gap 13: what is written is the working file itself, not a third copy, and the document goes on
+/// from it without being read or drawn again.
 #[test]
-fn saving_lets_go_of_the_working_file_first() {
+fn saving_writes_the_working_file_itself() {
     let (mut s, id) = session_with(2);
     s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
-    let working = Arc::downgrade(&s.get(id).unwrap().bytes);
-    let mut file = Vec::new();
+    let working = s.get(id).unwrap().bytes.clone();
+    let _ = shown(&s, id, 1);
     let saved = s.save(id, false, Some("/tmp/a.pdf".into()), |bytes| {
+        assert!(std::ptr::eq(bytes, &working[..]), "another copy was made");
+        Ok::<(), String>(())
+    });
+    assert_eq!(saved.unwrap(), Saved { bytes: working.len(), incremental: true, redraw: false });
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty && doc.path.as_deref() == Some("/tmp/a.pdf"));
+    assert!(Arc::ptr_eq(&doc.bytes, &working) && Arc::ptr_eq(&doc.saved_bytes(), &working), "one copy, shown and edited");
+    let _ = shown(&s, id, 1);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert!(s.save_bytes(id).unwrap().starts_with(&working), "the next save is appended to this one");
+    // A file rewritten whole has to be made: the working file is let go of first.
+    let working = Arc::downgrade(&s.get(id).unwrap().bytes);
+    s.save(id, true, None, |_| {
         // The old renderer's workers let go of the file when they exit, just after.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while working.upgrade().is_some() {
             assert!(std::time::Instant::now() < deadline, "the working file is still held");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        file = bytes.to_vec();
         Ok::<(), String>(())
-    });
-    assert_eq!(saved.unwrap(), Saved { bytes: file.len(), incremental: true });
-    let doc = s.get(id).unwrap();
-    assert!(!doc.dirty && *doc.bytes == file && doc.path.as_deref() == Some("/tmp/a.pdf"));
-    assert_eq!(doc.info.pages[1].rotation, 90);
+    })
+    .unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+}
+
+/// Everything derived from the document (comments, fields, added content) still fits after a save
+/// that reads nothing again: the lists are the ones a fresh opening gives, and edits work.
+#[test]
+fn a_saved_document_goes_on_as_if_reopened() {
+    let (mut s, id) = session_with(2);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let comment = |page| {
+        let style = Style::default_for(&shape);
+        Edit::AddAnnotation(NewAnnotation { page, style, shape: shape.clone(), contents: "note".into(), author: "Test".into() })
+    };
+    s.apply(id, comment(0)).unwrap();
+    let mut file = Vec::new();
+    s.save(id, false, None, |b| {
+        file = b.to_vec();
+        Ok::<(), String>(())
+    })
+    .unwrap();
+    let mut fresh = Session::default();
+    let other = fresh.open("a.pdf", None, Arc::new(file), None).unwrap();
+    // Not the names and dates, which differ from one comment to the next.
+    let list = |s: &Session, id| -> Vec<_> {
+        s.get(id).unwrap().info.annotations.iter().map(|a| (a.page, a.subtype.clone(), a.contents.clone(), a.rect, a.index)).collect()
+    };
+    assert_eq!(list(&s, id), list(&fresh, other));
+    for (s, id) in [(&mut s, id), (&mut fresh, other)] {
+        s.apply(id, comment(1)).unwrap();
+        s.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
+    }
+    assert_eq!(list(&s, id), list(&fresh, other));
+}
+
+/// A save on its own thread: the document can be read meanwhile, a change waits for it, and the
+/// change is then appended to what was saved.
+#[test]
+fn a_change_waits_for_the_save_in_progress() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (woken, woke) = std::sync::mpsc::channel::<()>();
+    let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let file = written.clone();
+    assert!(s.start_save(
+        id,
+        "/tmp/a.pdf".into(),
+        move |b| {
+            wait.recv().unwrap();
+            *file.lock().unwrap() = b.to_vec();
+            Ok(())
+        },
+        move || woken.send(()).unwrap(),
+    ));
+    assert!(s.is_saving(id) && s.finished_saves().is_empty() && s.get(id).unwrap().dirty);
     let _ = shown(&s, id, 1);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        go.send(()).unwrap();
+    });
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    release.join().unwrap();
+    woke.recv().unwrap();
+    let done = s.finished_saves();
+    assert!(matches!(done[..], [(d, Ok(Saved { incremental: true, .. }))] if d == id), "{done:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!s.is_saving(id) && doc.dirty && doc.path.as_deref() == Some("/tmp/a.pdf"));
+    let written = written.lock().unwrap().clone();
+    assert!(*doc.saved_bytes() == written && doc.bytes.len() > written.len());
+    s.revert(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>(), [0, 90], "back to what was saved");
+}
+
+/// A save on its own thread that fails, or whose thread panics, leaves the document unsaved.
+#[test]
+fn a_failed_save_in_progress_leaves_the_document_unsaved() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    for panics in [false, true] {
+        let write = move |_: &[u8]| {
+            assert!(!panics, "synthetic");
+            Err(std::io::Error::other("the disk is full"))
+        };
+        assert!(s.start_save(id, "/tmp/a.pdf".into(), write, || ()));
+        s.finish_save(id);
+        assert!(matches!(s.finished_saves()[..], [(_, Err(SaveError::NotWritten(_)))]));
+        let doc = s.get(id).unwrap();
+        assert!(doc.dirty && doc.path.is_none());
+    }
+    // Closing waits too, so the file is written whole.
+    let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = written.clone();
+    assert!(s.start_save(
+        id,
+        "/tmp/a.pdf".into(),
+        move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+        || (),
+    ));
+    s.close(id);
+    assert!(written.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 /// A save that fails leaves the document as it was: unsaved, shown, and ready to be saved again.

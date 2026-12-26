@@ -1653,6 +1653,7 @@
 	Copy or cut pages first	Copiez ou coupez d'abord des pages
 	Couldn't save {name}: {e}	Impossible d'enregistrer {name} : {e}
 	Saved {name}	{name} enregistré
+	Saving {name}…	Enregistrement de {name}…
 	Saved, but reopening failed: {e}	Enregistré, mais la réouverture a échoué : {e}
 	Downloaded {name}	{name} téléchargé
 	Couldn't download {name}: {e}	Impossible de télécharger {name} : {e}

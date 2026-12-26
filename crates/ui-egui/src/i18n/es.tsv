@@ -1734,6 +1734,7 @@ action wizard	Start	Iniciar
 	Copy or cut pages first	Copia o corta páginas primero
 	Couldn't save {name}: {e}	No se pudo guardar {name}: {e}
 	Saved {name}	{name} guardado
+	Saving {name}…	Guardando {name}…
 	Saved, but reopening failed: {e}	Guardado, pero no se pudo volver a abrir: {e}
 	Downloaded {name}	{name} descargado
 	Couldn't download {name}: {e}	No se pudo descargar {name}: {e}

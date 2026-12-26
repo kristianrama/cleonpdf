@@ -100,6 +100,8 @@ mod pickers;
 pub mod prepare;
 mod print_ui;
 pub mod reading;
+#[cfg(not(target_arch = "wasm32"))]
+mod saving;
 mod signature_drag;
 pub mod units;
 mod web_print;
@@ -764,6 +766,15 @@ pub struct CleonPdfApp {
     pub optimize_run: Option<optimize_ui::OptimizeRun>,
     /// A background job's progress card (see [`widgets::progress_notice`]).
     pub progress_notice: Option<widgets::ProgressNotice>,
+    /// Large files being written in the background.
+    #[cfg(not(target_arch = "wasm32"))]
+    saving: Vec<saving::Saving>,
+    /// Files at least this large are saved in the background.
+    #[cfg(not(target_arch = "wasm32"))]
+    background_save_from: usize,
+    /// The progress card is about a save.
+    #[cfg(not(target_arch = "wasm32"))]
+    save_card: bool,
     /// Pages copied or cut in Organize Pages, ready to paste (into any document).
     pub page_clipboard: Option<PageClip>,
     /// Files dropped on the page grid, waiting for the pointer to say which gap they go to.
@@ -789,6 +800,8 @@ pub struct CleonPdfApp {
     /// Entries left by a previous session, offered in the Recovery dialog.
     pub recoverable: Vec<RecoveryMeta>,
     recovery_keys: std::collections::HashMap<DocId, String>,
+    /// The thread writing recovery snapshots, while it does.
+    autosave: Option<std::thread::JoinHandle<()>>,
     last_autosave: f64,
     allow_quit: bool,
     /// The window is closing: nothing stops the quit any more.
@@ -1092,6 +1105,12 @@ impl CleonPdfApp {
             optimize_draft: OptimizeDraft::default(),
             optimize_run: None,
             progress_notice: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saving: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            background_save_from: saving::BACKGROUND_FROM,
+            #[cfg(not(target_arch = "wasm32"))]
+            save_card: false,
             page_clipboard: None,
             grid_drop: None,
             last_snapshot: None,
@@ -1105,6 +1124,7 @@ impl CleonPdfApp {
             recovery: None,
             recoverable: Vec::new(),
             recovery_keys: Default::default(),
+            autosave: None,
             last_autosave: 0.0,
             allow_quit: false,
             closing: false,
@@ -3069,6 +3089,7 @@ impl eframe::App for CleonPdfApp {
                 worker.set_context(ctx);
             }
             self.poll_pending_opens();
+            self.poll_saves();
         }
         // Chinese wants its own faces before the Japanese ones (one baseline per line).
         let cjk = theme::CjkPreference::for_language(lang.code());

@@ -274,8 +274,8 @@ milestone = "M1"
 status = "shipped"
 commands = ["file.save"]
 tools = ["doc_save"]
-evidence = ["crates/ui-egui/tests/editing.rs::save_writes_an_incremental_update_and_clears_dirty", "crates/engine/src/tests.rs::save_is_incremental_stamps_mod_date_and_rebases", "crates/organize/src/tests.rs::successive_incremental_saves_stack_revisions", "crates/automation/src/lib.rs::staging_never_writes_through_a_file_planted_at_its_name", "crates/ui-egui/src/editing.rs::saving_never_writes_through_a_file_planted_at_the_staging_name"]
-notes = "The atomic write stages to a new, randomly named file created with create_new, so a file or link planted at the staging path is never written through (desktop app, automation and CLI)."
+evidence = ["crates/ui-egui/tests/editing.rs::save_writes_an_incremental_update_and_clears_dirty", "crates/engine/src/tests.rs::save_is_incremental_stamps_mod_date_and_rebases", "crates/organize/src/tests.rs::successive_incremental_saves_stack_revisions", "crates/automation/src/lib.rs::staging_never_writes_through_a_file_planted_at_its_name", "crates/ui-egui/src/editing.rs::saving_never_writes_through_a_file_planted_at_the_staging_name", "crates/ui-egui/src/saving.rs::only_the_edits_are_added_to_a_clone_of_the_file", "crates/ui-egui/src/saving.rs::a_file_that_is_not_the_one_opened_is_written_whole", "crates/ui-egui/src/saving.rs::a_large_file_is_saved_in_the_background_again_and_again", "crates/engine/src/tests.rs::saving_writes_the_working_file_itself"]
+notes = "The atomic write stages to a new, randomly named file created with create_new, so a file or link planted at the staging path is never written through (desktop app, automation and CLI). The desktop app writes only the edits where the disk clones files (APFS, Btrfs, XFS), and saves files from 16 MB in the background. Missing: cloning on Windows, and in the tools; signing, and a file that must be rewritten first, still block while they save."
 
 [[feature]]
 id = "core.save-as-full-rewrite"

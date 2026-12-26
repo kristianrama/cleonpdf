@@ -1723,6 +1723,7 @@
 	Copy or cut pages first	Сначала скопируйте или вырежьте страницы
 	Couldn't save {name}: {e}	Не удалось сохранить {name}: {e}
 	Saved {name}	Сохранено: {name}
+	Saving {name}…	Сохранение {name}…
 	Saved, but reopening failed: {e}	Сохранено, но повторное открытие не удалось: {e}
 	Downloaded {name}	Скачано: {name}
 	Couldn't download {name}: {e}	Не удалось скачать {name}: {e}

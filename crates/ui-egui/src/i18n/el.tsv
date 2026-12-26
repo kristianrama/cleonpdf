@@ -2049,6 +2049,7 @@
 	Copy or cut pages first	Αντιγράψτε ή αποκόψτε πρώτα σελίδες
 	Couldn't save {name}: {e}	Δεν ήταν δυνατή η αποθήκευση του {name}: {e}
 	Saved {name}	Αποθηκεύτηκε το {name}
+	Saving {name}…	Αποθήκευση {name}…
 	Saved, but reopening failed: {e}	Αποθηκεύτηκε, αλλά το εκ νέου άνοιγμα απέτυχε: {e}
 	Downloaded {name}	Έγινε λήψη του {name}
 	Couldn't download {name}: {e}	Δεν ήταν δυνατή η λήψη του {name}: {e}

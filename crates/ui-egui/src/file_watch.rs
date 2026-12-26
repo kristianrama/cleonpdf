@@ -55,6 +55,11 @@ impl Stamp {
         Self { len: meta.len(), modified: meta.modified().ok(), extra }
     }
 
+    /// How long the file is, in bytes.
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+
     /// The file at `path` now; `None` when it is missing, not a file or can't be read.
     pub fn at(path: &str) -> Option<Self> {
         std::fs::metadata(path).ok().filter(Metadata::is_file).map(|m| Self::of(&m))
@@ -278,6 +283,11 @@ impl FileWatch {
         *epoch = epoch.wrapping_add(1);
     }
 
+    /// The version of `doc`'s file that CleonPDF last read or wrote.
+    pub fn known(&self, doc: DocId) -> Option<Stamp> {
+        self.known.get(&doc).copied()
+    }
+
     fn epoch(&self, doc: DocId) -> u64 {
         self.epoch.get(&doc).copied().unwrap_or(0)
     }
@@ -286,7 +296,8 @@ impl FileWatch {
 impl CleonPdfApp {
     /// The documents to watch: every open one with a file, while the preference is on.
     fn watched(&self) -> impl Iterator<Item = (DocId, &str, Option<Stamp>, u64)> {
-        self.views.iter().filter(|_| self.reload_changed_files).filter_map(|v| {
+        // Not one that CleonPDF is writing: its own version is known once the save ends.
+        self.views.iter().filter(|v| self.reload_changed_files && !self.session.is_saving(v.id)).filter_map(|v| {
             let path = self.session.get(v.id)?.path.as_deref()?;
             Some((v.id, path, self.watch.known.get(&v.id).copied(), self.watch.epoch(v.id)))
         })

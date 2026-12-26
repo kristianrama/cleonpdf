@@ -1658,6 +1658,7 @@
 	Copy or cut pages first	Kopiere oder schneide zuerst Seiten aus
 	Couldn't save {name}: {e}	{name} konnte nicht gespeichert werden: {e}
 	Saved {name}	{name} gespeichert
+	Saving {name}…	{name} wird gespeichert…
 	Saved, but reopening failed: {e}	Gespeichert, aber erneutes Öffnen fehlgeschlagen: {e}
 	Downloaded {name}	{name} heruntergeladen
 	Couldn't download {name}: {e}	{name} konnte nicht heruntergeladen werden: {e}

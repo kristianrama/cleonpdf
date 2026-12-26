@@ -1734,6 +1734,7 @@
 	Copy or cut pages first	先にページをコピーまたは切り取ってください
 	Couldn't save {name}: {e}	{name} を保存できませんでした: {e}
 	Saved {name}	{name} を保存しました
+	Saving {name}…	{name}を保存しています…
 	Saved, but reopening failed: {e}	保存しましたが、再度開けませんでした: {e}
 	Downloaded {name}	{name} をダウンロードしました
 	Couldn't download {name}: {e}	{name} をダウンロードできませんでした: {e}

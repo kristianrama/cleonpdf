@@ -1655,6 +1655,7 @@
 	Copy or cut pages first	Алдымен беттерді көшіріңіз немесе кесіңіз
 	Couldn't save {name}: {e}	«{name}» сақталмады: {e}
 	Saved {name}	«{name}» сақталды
+	Saving {name}…	{name} сақталуда…
 	Saved, but reopening failed: {e}	Сақталды, бірақ қайта ашу мүмкін болмады: {e}
 	Downloaded {name}	«{name}» жүктеп алынды
 	Couldn't download {name}: {e}	«{name}» жүктеп алынбады: {e}

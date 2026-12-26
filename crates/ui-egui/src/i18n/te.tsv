@@ -1642,6 +1642,7 @@ action wizard	Start	ప్రారంభించు
 	Copy or cut pages first	ముందుగా పేజీలను కాపీ చేయండి లేదా కత్తిరించండి
 	Couldn't save {name}: {e}	{name}ను సేవ్ చేయడం సాధ్యం కాలేదు: {e}
 	Saved {name}	{name} సేవ్ చేయబడింది
+	Saving {name}…	{name} సేవ్ అవుతోంది…
 	Saved, but reopening failed: {e}	సేవ్ చేయబడింది, కానీ మళ్లీ తెరవడం విఫలమైంది: {e}
 	Downloaded {name}	{name} డౌన్‌లోడ్ చేయబడింది
 	Couldn't download {name}: {e}	{name}ను డౌన్‌లోడ్ చేయడం సాధ్యం కాలేదు: {e}

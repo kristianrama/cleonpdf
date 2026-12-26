@@ -1731,6 +1731,7 @@
 	Copy or cut pages first	Prima copia o taglia delle pagine
 	Couldn't save {name}: {e}	Impossibile salvare {name}: {e}
 	Saved {name}	{name} salvato
+	Saving {name}…	Salvataggio di {name}…
 	Saved, but reopening failed: {e}	Salvato, ma la riapertura non è riuscita: {e}
 	Downloaded {name}	{name} scaricato
 	Couldn't download {name}: {e}	Impossibile scaricare {name}: {e}

@@ -1563,6 +1563,7 @@
 	Copy or cut pages first	Copie ou recorte as páginas primeiro
 	Couldn't save {name}: {e}	Não foi possível salvar {name}: {e}
 	Saved {name}	{name} salvo
+	Saving {name}…	Salvando {name}…
 	Saved, but reopening failed: {e}	Salvo, mas a reabertura falhou: {e}
 	Downloaded {name}	{name} baixado
 	Couldn't download {name}: {e}	Não foi possível baixar {name}: {e}

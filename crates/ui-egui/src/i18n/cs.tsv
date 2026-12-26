@@ -1776,6 +1776,7 @@ key	Space	Mezerník
 	Copy or cut pages first	Nejdřív stránky zkopírujte nebo vyjměte
 	Couldn't save {name}: {e}	{name} nelze uložit: {e}
 	Saved {name}	Uloženo: {name}
+	Saving {name}…	Ukládání {name}…
 	Saved, but reopening failed: {e}	Uloženo, ale opětovné otevření selhalo: {e}
 	Downloaded {name}	Staženo: {name}
 	Couldn't download {name}: {e}	{name} nelze stáhnout: {e}
