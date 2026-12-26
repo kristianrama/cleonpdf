@@ -42,11 +42,8 @@ pub(crate) fn sample(cos: &cleonpdf_cos::Document, info: &PageInfo, page: usize,
     let tile = Tile { x: tx0, y: ty0, w: tx1 - tx0, h: ty1 - ty0 };
     // The working file as it is: written out only if the document holds unsaved changes, which
     // it doesn't between edits (each one reopens the file it wrote).
-    let bytes = if cos.is_modified() {
-        Arc::new(cleonpdf_cos::write_incremental(cos, &cleonpdf_cos::SaveOptions::default()).ok()?)
-    } else {
-        cos.bytes().clone()
-    };
+    let bytes =
+        if cos.is_modified() { Arc::new(cleonpdf_cos::write_incremental(cos, &cleonpdf_cos::SaveOptions::default()).ok()?) } else { cos.file() };
     // The document's true colours, whatever the reading colours are set to.
     let shot = PageRenderer::new(bytes, RenderConfig::default()).render(RenderRequest { page, scale, tile: Some(tile), ..Default::default() });
     if shot.error.is_some() {

@@ -395,7 +395,7 @@ status = "planned"
 commands = []
 tools = []
 evidence = []
-notes = "ByteSource (M1.5); files are buffered whole today. Viewing holds the file once and editing twice: edits let go of the previous working file before writing the next (a 1 GiB file peaked at three copies after a few edits, now two). Saving still peaks at three. Reading from disk on demand waits on the renderer (hayro parses one contiguous buffer, gap 2)."
+notes = "ByteSource (M1.5); files are buffered whole today. Viewing holds the file once, and from 16 MB editing does too: the working file (the file plus a revision with the edits) is written after the file in its own buffer, shared with the undo history (a 480 MB file edited five times and saved: 491 MiB, was 971). Two copies remain after an undo back past a save, while something else holds the working file, for files written whole, signing, the web build and comments drawn without an appearance. Reading from disk on demand waits on the renderer (hayro parses one contiguous buffer, gap 2)."
 
 [[feature]]
 id = "core.pdf20-utf8-strings"

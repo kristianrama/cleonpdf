@@ -109,7 +109,7 @@ fn labels(doc: &Document) -> Vec<String> {
 /// Save incrementally, verify the prefix is untouched, and reopen — both with our reader and with
 /// an independent parser (hayro-syntax) that must agree on the page count.
 fn save_and_reopen(doc: &Document) -> Document {
-    let original = doc.bytes().clone();
+    let original = doc.bytes().to_vec();
     let bytes = write_incremental(doc, &SaveOptions::default()).expect("saves");
     assert_eq!(&bytes[..original.len()], &original[..], "incremental save must not modify existing bytes");
     let reopened = open(bytes.clone());
@@ -250,7 +250,7 @@ fn inserts_blank_page() {
     insert_blank_page(&mut doc, 1, 612.0, 792.0).unwrap();
     let doc = save_and_reopen(&doc);
     assert_eq!(labels(&doc), ["Page 1", "blank", "Page 2", "Page 3"]);
-    let hay = hayro_syntax::Pdf::new(doc.bytes().clone()).unwrap();
+    let hay = hayro_syntax::Pdf::new(doc.file()).unwrap();
     let (w, h) = hay.pages().get(1).unwrap().render_dimensions();
     assert_eq!((w, h), (612.0, 792.0));
 }

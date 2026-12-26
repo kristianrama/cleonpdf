@@ -1461,7 +1461,7 @@ fn filling_and_authoring_keep_shared_appearances_and_drop_stale_alternates() {
                     let original = doc.bytes();
                     let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
                     assert!(bytes.len() > original.len(), "incremental save appends the changed appearance");
-                    assert!(bytes.starts_with(original.as_slice()), "incremental save preserves the complete original prefix");
+                    assert!(bytes.starts_with(original), "incremental save preserves the complete original prefix");
                     bytes
                 };
                 hayro_syntax::Pdf::new(bytes.clone()).unwrap();
@@ -1515,7 +1515,7 @@ fn pushbutton_redraw_resolves_caption_and_layout_after_save_and_reopen() {
             let original = doc.bytes();
             let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
             assert!(bytes.len() > original.len(), "incremental save appends the changed appearance");
-            assert!(bytes.starts_with(original.as_slice()), "incremental save preserves the complete original prefix");
+            assert!(bytes.starts_with(original), "incremental save preserves the complete original prefix");
             bytes
         };
         hayro_syntax::Pdf::new(bytes.clone()).unwrap();

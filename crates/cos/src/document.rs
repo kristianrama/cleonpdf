@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::CosError;
+use crate::bytes::FileBytes;
 use crate::object::{Dict, ObjRef, Object};
 use crate::parser::{Lexer, is_whitespace, parse_indirect, parse_indirect_shared};
 
@@ -100,10 +101,9 @@ impl Eq for SourceIdentity {}
 
 #[derive(Clone)]
 pub struct Document {
-    data: Arc<Vec<u8>>,
-    /// Set while the state is parked on a longer version of its file ([`Self::park`]): how much
-    /// of `data` is its own.
-    parked: Option<usize>,
+    /// The file: what was opened, or what was saved last. Its buffer may go on with a working
+    /// file's newest revision ([`Self::extend_in_place`]) or with a save made since ([`Self::park`]).
+    data: FileBytes,
     source_identity: Arc<()>,
     entries: Arc<BTreeMap<u32, XrefEntry>>,
     trailer: Dict,
@@ -182,7 +182,7 @@ impl ObjectReader {
         // streams and strings do. Checked after failed loads too: resolving a /Length may
         // have cached large objects.
         if let Ok(mut cache) = self.document.cache.lock() {
-            let data = &self.document.data;
+            let data = self.document.data.buffer();
             if cache.len() >= Self::OBJECTS || cache.values().fold(0usize, |n, o| n.saturating_add(owned_bytes(o, data, 0))) > Self::STREAM_BYTES {
                 cache.clear();
             }
@@ -221,7 +221,7 @@ impl Document {
     /// original bytes, so saving always writes a full file.
     pub fn new_empty() -> Self {
         let mut doc = Document {
-            data: Arc::new(Vec::new()),
+            data: FileBytes::whole(Arc::new(Vec::new())),
             source_identity: Arc::new(()),
             entries: Arc::new(BTreeMap::new()),
             trailer: Dict::new(),
@@ -242,7 +242,6 @@ impl Document {
             full_save: false,
             out_security: None,
             out_encrypt_num: None,
-            parked: None,
         };
         let mut pages = Dict::new();
         pages.set(b"Type".to_vec(), Object::name("Pages"));
@@ -274,6 +273,16 @@ impl Document {
     /// document is read-only: objects in a larger object stream read as missing, so the
     /// writers refuse to save it ([`CosError::ReadOnlyLimit`]).
     pub fn open_with_stream_limit(data: Arc<Vec<u8>>, password: Option<&str>, stream_limit: usize) -> Result<Self, CosError> {
+        Self::open_file(FileBytes::whole(data), password, stream_limit)
+    }
+
+    /// Open this document's file again, as it was opened or last saved, without its edits and
+    /// without a copy of it.
+    pub fn reopen(&self, password: Option<&str>) -> Result<Self, CosError> {
+        Self::open_file(self.data.clone(), password, self.stream_limit)
+    }
+
+    fn open_file(data: FileBytes, password: Option<&str>, stream_limit: usize) -> Result<Self, CosError> {
         // Viewers accept files whose header is missing or damaged as long as the body looks
         // like PDF; so do we (a note goes to the repair log).
         let header = find(&data, b"%PDF-", 0, 1024);
@@ -308,7 +317,6 @@ impl Document {
             full_save: false,
             out_security: None,
             out_encrypt_num: None,
-            parked: None,
         };
         let mut log = Vec::new();
         if headerless {
@@ -526,8 +534,20 @@ impl Document {
         }
     }
 
-    pub fn bytes(&self) -> &Arc<Vec<u8>> {
+    /// The file as opened or last saved, without unsaved edits.
+    pub fn bytes(&self) -> &[u8] {
         &self.data
+    }
+
+    /// [`Self::bytes`] as a buffer of their own: the one they are in when it holds nothing more,
+    /// a copy otherwise (the buffer goes on with a working file, see [`Self::extend_in_place`]).
+    pub fn file(&self) -> Arc<Vec<u8>> {
+        self.data.to_arc()
+    }
+
+    /// The buffer [`Self::bytes`] are in, which may go on after them (see [`Self::extend_in_place`]).
+    pub fn buffer(&self) -> &Arc<Vec<u8>> {
+        self.data.buffer()
     }
 
     /// Identity of the original bytes, xref and authenticated decode context. Edits and
@@ -724,12 +744,12 @@ impl Document {
         // Fast path: the full fold is O(cache) per insert, so skip it for a small newcomer
         // below the count cap. `len` is copied out first; nothing here holds the lock.
         let len = self.cache.lock().map_err(|_| CosError::Poisoned)?.len();
-        if len <= Self::EDITOR_CACHE_OBJECTS && owned_bytes(fresh, &self.data, 0) <= Self::EDITOR_LARGE_OBJECT {
+        if len <= Self::EDITOR_CACHE_OBJECTS && owned_bytes(fresh, self.data.buffer(), 0) <= Self::EDITOR_LARGE_OBJECT {
             return Ok(());
         }
         // Walk a snapshot off-lock; re-lock only to evict.
         let live: Vec<(u32, Arc<Object>)> = self.cache.lock().map_err(|_| CosError::Poisoned)?.iter().map(|(n, o)| (*n, o.clone())).collect();
-        let data = &self.data;
+        let data = self.data.buffer();
         let owned: usize = live.iter().fold(0usize, |n, (_, o)| n.saturating_add(owned_bytes(o, data, 0)));
         if live.len() <= Self::EDITOR_CACHE_OBJECTS && owned <= Self::EDITOR_CACHE_BYTES {
             return Ok(());
@@ -739,7 +759,7 @@ impl Document {
         let snapshot: std::collections::HashSet<u32> = live.into_iter().map(|(n, _)| n).collect();
         let mut cache = self.cache.lock().map_err(|_| CosError::Poisoned)?;
         if cache.len() <= Self::EDITOR_CACHE_OBJECTS {
-            let data = &self.data;
+            let data = self.data.buffer();
             let owned: usize = cache.values().fold(0usize, |n, o| n.saturating_add(owned_bytes(o, data, 0)));
             if owned <= Self::EDITOR_CACHE_BYTES {
                 return Ok(());
@@ -905,10 +925,12 @@ impl Document {
     // ── editing ─────────────────────────────────────────────────────────────────────────────
 
     /// Stream data still pointing into another document's file would keep that whole file
-    /// alive for as long as this edit exists: give it a buffer of its own (just its bytes).
+    /// alive for as long as this edit exists: give it a buffer of its own (just its bytes). So
+    /// does stream data from this file's buffer past the file (a document opened from the working
+    /// file), which the next working file overwrites ([`Self::extend_in_place`]).
     fn adopt(&self, obj: Object) -> Object {
         match obj {
-            Object::Stream(mut s) if s.raw.borrows_other_than(&self.data) => {
+            Object::Stream(mut s) if s.raw.borrows_other_than(self.data.buffer()) || s.raw.reaches_past(self.data.buffer(), self.data.len()) => {
                 s.raw = s.raw.detached();
                 Object::Stream(s)
             }
@@ -1000,27 +1022,26 @@ impl Document {
     /// Keep `states` (undo history) on `file` instead of on earlier versions of it. An
     /// incremental save begins with the very bytes it was made from, so without this the history
     /// would hold one more copy of the whole file for each save. A state whose file is not the
-    /// beginning of `file` stays as it is. Call [`Self::unpark`] on a parked state before using
-    /// it: until then [`Self::bytes`] is the longer file.
+    /// beginning of `file` stays as it is.
     pub fn park<'a>(states: impl IntoIterator<Item = &'a mut Self>, file: &Arc<Vec<u8>>) {
         // The states share a few versions of the file: compare each once.
-        let mut compared: Vec<(Arc<Vec<u8>>, bool)> = Vec::new();
+        let mut compared: Vec<(Arc<Vec<u8>>, usize, bool)> = Vec::new();
         for state in states {
-            if Arc::ptr_eq(&state.data, file) {
+            if Arc::ptr_eq(state.data.buffer(), file) {
                 continue;
             }
-            let begins = match compared.iter().find(|(data, _)| Arc::ptr_eq(data, &state.data)) {
-                Some((_, begins)) => *begins,
+            let len = state.data.len();
+            let begins = match compared.iter().find(|(data, n, _)| Arc::ptr_eq(data, state.data.buffer()) && *n == len) {
+                Some((_, _, begins)) => *begins,
                 None => {
                     let begins = file.starts_with(&state.data);
-                    compared.push((state.data.clone(), begins));
+                    compared.push((state.data.buffer().clone(), len, begins));
                     begins
                 }
             };
             if begins {
-                let own = state.parked.unwrap_or(state.data.len());
-                state.move_to(file);
-                state.parked = Some(own);
+                let to = state.data.rehomed(file);
+                state.move_to(to);
             }
         }
     }
@@ -1031,39 +1052,126 @@ impl Document {
         !(self.revisions.is_empty() || self.encryption_changed || self.full_save)
     }
 
-    /// Whether this state waits for [`Self::unpark`].
-    pub fn is_parked(&self) -> bool {
-        self.parked.is_some()
+    /// Make the buffer of this document's file hold its file followed by `tail`, in place: a
+    /// working file without a second copy of the file (gap 13). `others` are the states that
+    /// may share the buffer (undo history); they stay on it. Returns the buffer, or `None`, with
+    /// nothing changed, when it can't be done: a state on the buffer needs more of it than this
+    /// one's file, or something else still holds the buffer after `wait`. The caller then makes
+    /// the working file as a buffer of its own.
+    pub fn extend_in_place<'a>(
+        &mut self,
+        others: impl IntoIterator<Item = &'a mut Self>,
+        tail: &[u8],
+        wait: std::time::Duration,
+    ) -> Option<Arc<Vec<u8>>> {
+        let file = self.data.buffer().clone();
+        let keep = self.data.len();
+        let mut states: Vec<&mut Self> = others.into_iter().filter(|o| Arc::ptr_eq(o.data.buffer(), &file)).collect();
+        // Nothing may read the part that is replaced: no state's file, and no stream (edits only
+        // ever hold the file's own bytes, see `adopt`; this keeps it so).
+        if states.iter().any(|o| o.data.len() > keep)
+            || std::iter::once(&*self).chain(states.iter().map(|o| &**o)).any(|o| o.reaches_past(&file, keep))
+        {
+            return None;
+        }
+        // For a moment every state points at an empty buffer instead, so that this is the only
+        // hold on the file; nothing reads them meanwhile (they are all borrowed here).
+        let aside = Arc::new(Vec::new());
+        self.rehome(&file, &aside);
+        for state in states.iter_mut() {
+            state.rehome(&file, &aside);
+        }
+        // What else holds the file (render threads that are stopping, a snapshot being written)
+        // may let go of it in a moment. The time is counted in naps, not read from a clock, which
+        // the web build doesn't have (nor naps: it doesn't wait).
+        let nap = std::time::Duration::from_millis(1);
+        let mut waited = std::time::Duration::ZERO;
+        let mut file = file;
+        let owned = loop {
+            match Arc::try_unwrap(file) {
+                Ok(v) => break Ok(v),
+                Err(f) if waited >= wait || cfg!(target_arch = "wasm32") => break Err(f),
+                Err(f) => {
+                    file = f;
+                    std::thread::sleep(nap);
+                    waited = waited.saturating_add(nap);
+                }
+            }
+        };
+        let to = match owned {
+            Ok(mut v) => {
+                v.truncate(keep);
+                // Room for a few more edits, so the next ones need not move the buffer; and no more
+                // than that left over from a large revision that is gone.
+                let room = tail.len().saturating_add((keep / 1024).clamp(64 * 1024, 4 * 1024 * 1024));
+                if v.capacity().saturating_sub(keep) < tail.len() {
+                    v.reserve_exact(room);
+                } else if v.capacity().saturating_sub(keep) > room.saturating_mul(4) {
+                    v.shrink_to(keep.saturating_add(room));
+                }
+                v.extend_from_slice(tail);
+                Ok(Arc::new(v))
+            }
+            Err(f) => Err(f),
+        };
+        let (Ok(back) | Err(back)) = &to;
+        self.rehome(&aside, back);
+        for state in states.iter_mut() {
+            state.rehome(&aside, back);
+        }
+        to.ok()
     }
 
-    /// Make a parked state usable again, on a copy of its own version of the file. `others` that
-    /// were parked with the same version share the copy. Does nothing to a state that isn't
-    /// parked.
-    pub fn unpark<'a>(&mut self, others: impl IntoIterator<Item = &'a mut Self>) {
-        let Some(len) = self.parked.take() else { return };
-        let long = self.data.clone();
-        let own = Arc::new(long.get(..len).unwrap_or(&long).to_vec());
-        self.move_to(&own);
-        for other in others {
-            if other.parked == Some(len) && Arc::ptr_eq(&other.data, &long) {
-                other.move_to(&own);
-                other.parked = None;
+    /// Whether a stream in this state's edits or object cache is a view into `file` past `len`.
+    fn reaches_past(&self, file: &Arc<Vec<u8>>, len: usize) -> bool {
+        let past = |object: &Arc<Object>| matches!(&**object, Object::Stream(s) if s.raw.reaches_past(file, len));
+        self.overlay.values().any(|slot| matches!(slot, Slot::Set(_, object) if past(object)))
+            || self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(past)
+    }
+
+    /// Point everything this state has in `from` (its file, streams in its edits and in the
+    /// object cache) at the same places of `to`, without checking that `to` holds them.
+    fn rehome(&mut self, from: &Arc<Vec<u8>>, to: &Arc<Vec<u8>>) {
+        if Arc::ptr_eq(self.data.buffer(), from) {
+            self.data = self.data.rehomed(to);
+        }
+        let moved = |object: &Arc<Object>| match &**object {
+            Object::Stream(s) if s.raw.shares(from) => {
+                let mut s = s.clone();
+                s.raw = s.raw.rehomed(to);
+                Some(Arc::new(Object::Stream(s)))
+            }
+            _ => None,
+        };
+        for slot in self.overlay.values_mut() {
+            if let Slot::Set(_, object) = slot
+                && let Some(m) = moved(object)
+            {
+                *object = m;
+            }
+        }
+        // Only copies of what the file says: safe to use even if a panic poisoned the lock.
+        let mut cache = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for object in cache.values_mut() {
+            if let Some(m) = moved(object) {
+                *object = m;
             }
         }
     }
 
-    /// Use `to`, which holds the same bytes at the same places, instead of `data`, and let go of
-    /// `data`: streams that point into it point into `to`, and what was parsed from it is parsed
+    /// Use `to`, which holds the same bytes at the same places, instead of the file, and let go of
+    /// the file: streams that point into it point into `to`, and what was parsed from it is parsed
     /// again when needed.
-    fn move_to(&mut self, to: &Arc<Vec<u8>>) {
-        let from = std::mem::replace(&mut self.data, to.clone());
+    fn move_to(&mut self, to: FileBytes) {
+        let from = std::mem::replace(&mut self.data, to);
+        let to = self.data.buffer().clone();
         for slot in self.overlay.values_mut() {
             if let Slot::Set(_, object) = slot
                 && let Object::Stream(s) = &**object
-                && s.raw.shares(&from)
+                && s.raw.shares(from.buffer())
             {
                 let mut s = s.clone();
-                s.raw = s.raw.moved_to(to);
+                s.raw = s.raw.moved_to(&to);
                 *object = Arc::new(Object::Stream(s));
             }
         }
@@ -1648,7 +1756,7 @@ mod tests {
         let mut reader = doc.object_reader();
         let read = reader.get(ObjRef::new(3, 0));
         let Object::Stream(s) = &*read else { panic!("stream") };
-        assert!(s.raw.shares(&reader.document.data), "no copy of the file's bytes");
+        assert!(s.raw.shares(reader.document.data.buffer()), "no copy of the file's bytes");
         assert!(reader.document.cache.lock().unwrap().contains_key(&3), "a view costs nothing to keep");
         // Data of its own (decrypted streams, strings) counts: past the budget the cache is
         // cleared after the next read, including a failed one.
@@ -1913,5 +2021,139 @@ mod tests {
             let _ = tx.send(());
         });
         rx.recv_timeout(std::time::Duration::from_secs(20)).expect("loading must not retry exponentially");
+    }
+
+    fn in_place_fixture() -> Vec<u8> {
+        build(
+            &["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "<< /Length 3 >>\nstream\nabc\nendstream"],
+            "/Root 1 0 R",
+        )
+    }
+
+    /// The stream of object 3 with `key` added to its dictionary: its data stays a view of the file.
+    fn with_key(doc: &Document, key: &str) -> Document {
+        let mut next = doc.clone();
+        let Object::Stream(mut s) = (*next.get(ObjRef::new(3, 0))).clone() else { panic!("a stream") };
+        assert!(s.raw.shares(next.buffer()), "the fixture's stream must point into the file");
+        s.dict.set(key.as_bytes().to_vec(), Object::Bool(true));
+        next.set(ObjRef::new(3, 0), Object::Stream(s));
+        next
+    }
+
+    fn stream_of(doc: &Document) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let Object::Stream(s) = (*doc.get(ObjRef::new(3, 0))).clone() else { panic!("a stream") };
+        (s.raw.to_vec(), s.dict.iter().map(|(k, _)| k.to_vec()).collect())
+    }
+
+    /// Gap 13: the working file is the file followed by one revision, so it can be the file's own
+    /// buffer, grown in place, instead of a second copy. The states on it (the undo history) keep
+    /// reading their own bytes, edits and cached streams that point into it included.
+    #[test]
+    fn a_working_file_is_written_after_the_file_in_its_own_buffer() {
+        let file = in_place_fixture();
+        let mut opened = Document::open(Arc::new(file.clone())).unwrap();
+        assert_eq!(stream_of(&opened).0, b"abc", "cached: a view of the file");
+        let mut edited = with_key(&opened, "First");
+        let tail = crate::write_incremental_tail(&edited, &crate::SaveOptions::default()).unwrap().unwrap();
+        assert_eq!(crate::write_incremental(&edited, &crate::SaveOptions::default()).unwrap(), [&file[..], &tail[..]].concat());
+        let buf = edited.extend_in_place([&mut opened], &tail, std::time::Duration::ZERO).expect("nothing else holds the file");
+        assert_eq!(*buf, [&file[..], &tail[..]].concat());
+        for state in [&opened, &edited] {
+            assert!(Arc::ptr_eq(state.buffer(), &buf) && state.bytes() == &file[..] && !state.data.is_whole());
+            assert_eq!(stream_of(state).0, b"abc");
+        }
+        assert!(stream_of(&edited).1.contains(&b"First".to_vec()) && !stream_of(&opened).1.contains(&b"First".to_vec()));
+        assert!(stream_of(&Document::open(buf.clone()).unwrap()).1.contains(&b"First".to_vec()), "the working file holds the edit");
+        // The next edit's revision replaces this one; the file stays as it was.
+        let mut again = with_key(&edited, "Second");
+        let tail = crate::write_incremental_tail(&again, &crate::SaveOptions::default()).unwrap().unwrap();
+        drop(buf);
+        let buf = again.extend_in_place([&mut opened, &mut edited], &tail, std::time::Duration::ZERO).expect("nothing else holds the file");
+        assert_eq!(*buf, [&file[..], &tail[..]].concat());
+        let reopened = Document::open(buf.clone()).unwrap();
+        assert_eq!(stream_of(&reopened), stream_of(&again));
+        assert!(again.reopen(None).unwrap().bytes() == &file[..] && !again.reopen(None).unwrap().is_modified(), "reopened without the edits");
+        // Back to no edits at all: the buffer is the file again.
+        drop((buf, reopened));
+        let buf = opened.extend_in_place([&mut edited, &mut again], &[], std::time::Duration::ZERO).expect("nothing else holds the file");
+        assert!(*buf == file && opened.data.is_whole() && Arc::ptr_eq(&opened.file(), &buf));
+        assert_eq!(stream_of(&again).0, b"abc");
+    }
+
+    /// A document opened from the working file reads streams from the part after the file, which
+    /// the next working file overwrites: an edit that takes one gets a copy of its bytes.
+    #[test]
+    fn streams_from_the_working_file_are_copied_into_edits() {
+        let file = in_place_fixture();
+        let mut opened = Document::open(Arc::new(file.clone())).unwrap();
+        let mut edited = with_key(&opened, "First");
+        let tail = crate::write_incremental_tail(&edited, &crate::SaveOptions::default()).unwrap().unwrap();
+        let working = edited.extend_in_place([&mut opened], &tail, std::time::Duration::ZERO).unwrap();
+        // Object 3 of the working file is its revision's, after the file.
+        let source = Document::open(working.clone()).unwrap();
+        let taken = source.get(ObjRef::new(3, 0));
+        assert!(matches!(&*taken, Object::Stream(s) if s.raw.reaches_past(&working, file.len())));
+        let mut next = edited.clone();
+        let copy = next.add((*taken).clone());
+        drop((source, taken, working));
+        let tail = crate::write_incremental_tail(&next, &crate::SaveOptions::default()).unwrap().unwrap();
+        let other = b"%".repeat(tail.len());
+        let mut others = [opened, edited];
+        let [a, b] = &mut others;
+        // The revision replaced by bytes it can't be read in: what the copy reads is its own.
+        next.extend_in_place([a, b], &other, std::time::Duration::ZERO).expect("nothing else holds the file");
+        assert!(matches!(&*next.get(copy), Object::Stream(s) if &s.raw[..] == b"abc"));
+    }
+
+    /// The file can't grow in place while something else holds it: then nothing changes, unless
+    /// it is let go of in time.
+    #[test]
+    fn a_file_held_elsewhere_is_left_as_it_is_unless_let_go_of_in_time() {
+        let file = in_place_fixture();
+        let mut opened = Document::open(Arc::new(file.clone())).unwrap();
+        let mut edited = with_key(&opened, "First");
+        let tail = crate::write_incremental_tail(&edited, &crate::SaveOptions::default()).unwrap().unwrap();
+        let held = edited.buffer().clone();
+        assert!(edited.extend_in_place([&mut opened], &tail, std::time::Duration::from_millis(20)).is_none());
+        for state in [&opened, &edited] {
+            assert!(Arc::ptr_eq(state.buffer(), &held) && state.bytes() == &file[..]);
+            assert_eq!(stream_of(state).0, b"abc");
+        }
+        assert_eq!(*held, file);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(held);
+        });
+        rx.recv().unwrap();
+        let buf = edited.extend_in_place([&mut opened], &tail, std::time::Duration::from_secs(10)).expect("let go of in time");
+        holder.join().unwrap();
+        assert_eq!(*buf, [&file[..], &tail[..]].concat());
+        assert_eq!(stream_of(&opened).0, b"abc");
+    }
+
+    /// A state from before a save stays on the file saved since and reads only its own part of
+    /// it; the newer file, which another state needs, is not cut back for it.
+    #[test]
+    fn a_state_on_a_longer_file_reads_and_writes_only_its_own() {
+        let file = in_place_fixture();
+        let opened = Document::open(Arc::new(file.clone())).unwrap();
+        let mut earlier = with_key(&opened, "First");
+        let saved = Arc::new(crate::write_incremental(&with_key(&opened, "Saved"), &crate::SaveOptions::default()).unwrap());
+        let mut newer = Document::open(saved.clone()).unwrap();
+        Document::park([&mut earlier], &saved);
+        assert!(Arc::ptr_eq(earlier.buffer(), &saved) && earlier.bytes() == &file[..]);
+        assert_eq!(stream_of(&earlier), stream_of(&with_key(&Document::open(Arc::new(file.clone())).unwrap(), "First")));
+        let written = crate::write_incremental(&earlier, &crate::SaveOptions::default()).unwrap();
+        assert!(written.starts_with(&file) && !written.starts_with(&saved), "appended to its own file, not the newer one");
+        assert_eq!(stream_of(&Document::open(Arc::new(written)).unwrap()).1, stream_of(&earlier).1);
+        // Only the two states hold the newer file now.
+        let saved_bytes = saved.to_vec();
+        drop((saved, opened));
+        let tail = crate::write_incremental_tail(&earlier, &crate::SaveOptions::default()).unwrap().unwrap();
+        assert!(earlier.extend_in_place([&mut newer], &tail, std::time::Duration::ZERO).is_none(), "the newer state needs all of it");
+        assert!(stream_of(&newer).1.contains(&b"Saved".to_vec()) && saved_bytes == newer.bytes());
+        assert_eq!(earlier.reopen(None).unwrap().bytes(), &file[..]);
     }
 }

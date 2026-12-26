@@ -362,13 +362,20 @@ update the numbers.
   since 2026-12-25 it peaks at two, however many saves (measured on a 480 MB file: one save 1.46 → 0.99
   GiB, four 2.86 → 0.99). A save after an edit writes the working file itself,
   only its new end where the disk clones files (APFS, Btrfs, XFS: 1 KB written instead of 503 MB),
-  and files from 16 MB are saved in the background. Signing and an undo back past a save can still
-  need three copies, and display appearances for comments without one add a copy. A 100,000-page file (28 MB)
+  and files from 16 MB are saved in the background. Since 2026-12-26 a file from 16 MB is held once
+  while it is edited too: the working file is written after the file in the file's own buffer, which
+  the undo history shares (measured on a 480 MB file, release build, Linux: five edits, a save and an
+  edit after it stay at 491 MiB resident and peak, where they took 971; an undo back past the save
+  1451 → 971). Still two copies: an undo back past a save (the states after it keep the saved file,
+  and the working file is a copy), an edit while something else holds the working file (a page
+  clipboard, a recovery snapshot being written, a render that doesn't stop within 250 ms), a file
+  that must be written whole (repaired, encryption changed, redacted), signing, the web build, and
+  display appearances for comments without one. A 100,000-page file (28 MB)
   opens at 403 MiB in 5.5 s and each edit re-inspects it for ≈ 5 s.
 - **Blocked part:** reading a GB file from disk on demand (`ByteSource`) needs every reader to
   take ranges, but the `hayro` renderer parses one contiguous buffer (`Pdf::new(PdfData)`), so it
-  waits on gap 2's renderer decision. Until then the budget is one copy of the file to view and two
-  to edit.
+  waits on gap 2's renderer decision. Until then the budget is one copy of the file to view and to
+  edit, two where the cases above still copy.
 - **Estimate:** 25–45 h. **Doc:** this file.
 
 ### 14. Arabic not mirrored; no Hindi, Indonesian, Korean, Vietnamese
