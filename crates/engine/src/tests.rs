@@ -5054,11 +5054,11 @@ fn an_edited_file_is_held_once() {
     }
     let doc = s.get(id).unwrap();
     let mut fresh = Session::default();
-    let other = fresh.open("a.pdf", None, doc.bytes.clone(), None).unwrap();
+    // A copy: its render threads, which hold what they draw, stop in their own time after `fresh`
+    // is gone, and on the working file itself they would make the next working file a copy.
+    let other = fresh.open("a.pdf", None, Arc::new(doc.bytes.to_vec()), None).unwrap();
     let info = &fresh.get(other).unwrap().info;
     assert!(info.pages[1].rotation == 90 && info.title.as_deref() == Some("Report") && info.annotations.len() == 1);
-    // Let go of, or the next working file would be a copy (see the next tests).
-    drop(fresh);
     for _ in 0..4 {
         s.undo(id).unwrap();
         check(&s);
