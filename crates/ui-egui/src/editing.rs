@@ -2,6 +2,8 @@
 //! "save changes?" prompt when closing a tab or quitting with unsaved edits.
 
 use cleonpdf_engine::Edit;
+#[cfg(not(target_arch = "wasm32"))]
+use cleonpdf_engine::SaveError;
 use cleonpdf_platform::staging::{StagingName, create_staging, staging_suffixes};
 
 use crate::CleonPdfApp;
@@ -664,21 +666,20 @@ impl CleonPdfApp {
             self.notify_tr("The document was closed before it could be saved.");
             return false;
         };
-        let bytes = match self.session.save_bytes(id).and_then(|b| self.session.check_save(id, &b).map(|()| b)) {
-            Ok(b) => b,
-            Err(e) => {
-                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-                return false;
-            }
-        };
-        if let Err(e) = write_atomically(dest, &bytes) {
-            self.notify_fmt("Couldn't save {name}: {e}", &[("name", dest), ("e", &e.to_string())]);
-            return false;
+        let saved = self.session.save(id, false, Some(dest.to_string()), |bytes| write_atomically(dest, bytes));
+        if !matches!(saved, Err(SaveError::NotMade(_) | SaveError::NotWritten(_))) {
+            // Our own write is not a change on disk to reload (#431).
+            self.watch.known_now(id, dest);
         }
-        // Our own write is not a change on disk to reload (#431).
-        self.watch.known_now(id, dest);
-        match self.session.mark_saved(id, bytes, Some(dest.to_string())) {
-            Ok(()) => {
+        if saved.is_err()
+            && let Some(doc) = self.session.get(id)
+            && let Some(view) = self.views.iter_mut().find(|v| v.id == id)
+        {
+            // Saving let go of the renderer: ask the new one for the pages.
+            view.document_changed(&doc.info);
+        }
+        match saved {
+            Ok(_) => {
                 self.forget_recovery(id);
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.iter_mut().find(|v| v.id == id)
@@ -690,7 +691,15 @@ impl CleonPdfApp {
                 self.notify_fmt("Saved {name}", &[("name", &short_name(dest))]);
                 true
             }
-            Err(e) => {
+            Err(SaveError::NotMade(e)) => {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
+                false
+            }
+            Err(SaveError::NotWritten(e)) => {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", dest), ("e", &e.to_string())]);
+                false
+            }
+            Err(SaveError::NotReopened(e)) => {
                 self.notify_fmt("Saved, but reopening failed: {e}", &[("e", &e.to_string())]);
                 false
             }

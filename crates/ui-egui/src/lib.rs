@@ -616,6 +616,12 @@ pub struct CleonPdfApp {
     /// Whether the window currently has the app's header bar (`None` until the first frame).
     app_frame_shown: Option<bool>,
     pub password_prompt: Option<PasswordPrompt>,
+    /// Encrypted files that wait for their turn to ask: one prompt shows at a time.
+    waiting_prompts: std::collections::VecDeque<PasswordPrompt>,
+    /// The last session's files in the order of their tabs, until the last of them has asked for
+    /// its password: a file unlocked late still goes to its own place.
+    #[cfg(not(target_arch = "wasm32"))]
+    reopening: Vec<String>,
     pub unlock_prompt: Option<UnlockPrompt>,
     pub full_screen: bool,
     /// Files delivered asynchronously (web drag-and-drop, web file picker).
@@ -1005,6 +1011,9 @@ impl CleonPdfApp {
             system_title_bar: false,
             app_frame_shown: None,
             password_prompt: None,
+            waiting_prompts: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            reopening: Vec::new(),
             unlock_prompt: None,
             full_screen: false,
             inbox: Default::default(),
@@ -1307,7 +1316,7 @@ impl CleonPdfApp {
                 Err(error @ (cleonpdf_render::OpenError::NeedsPassword | cleonpdf_render::OpenError::WrongPassword)) => {
                     let password_error =
                         matches!(error, cleonpdf_render::OpenError::WrongPassword).then(|| "Incorrect password. Try again.".to_string());
-                    self.password_prompt = Some(PasswordPrompt {
+                    self.ask_password(PasswordPrompt {
                         name: pending.name,
                         path: pending.path,
                         bytes,
@@ -1340,7 +1349,7 @@ impl CleonPdfApp {
                 let error = matches!(e, OpenError::WrongPassword).then(|| "Incorrect password. Try again.".to_string());
                 #[cfg(not(target_arch = "wasm32"))]
                 let stamp = path.as_deref().and_then(file_watch::Stamp::at);
-                self.password_prompt = Some(PasswordPrompt {
+                self.ask_password(PasswordPrompt {
                     name: name.to_string(),
                     path,
                     bytes,
@@ -1360,6 +1369,45 @@ impl CleonPdfApp {
         self.finish_open(name, path, bytes.len(), prepared, activate).map(|_| ())
     }
 
+    /// Ask for the password of an encrypted file, after those already waiting for one.
+    fn ask_password(&mut self, prompt: PasswordPrompt) {
+        if self.password_prompt.is_none() {
+            self.password_prompt = Some(prompt);
+        } else if self.waiting_prompts.len() < last_session::MAX_FILES {
+            self.waiting_prompts.push_back(prompt);
+        }
+    }
+
+    /// The prompts of files not open yet, the one on screen first.
+    fn prompts(&self) -> impl Iterator<Item = &PasswordPrompt> {
+        self.password_prompt.iter().chain(&self.waiting_prompts)
+    }
+
+    /// The prompt asked for last.
+    fn newest_prompt(&mut self) -> Option<&mut PasswordPrompt> {
+        self.waiting_prompts.back_mut().or(self.password_prompt.as_mut())
+    }
+
+    /// Once the prompt on screen is answered and its document is open: ask the next one.
+    fn next_password_prompt(&mut self) {
+        if self.password_prompt.is_some() || self.modal_open() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.pending_opens.is_empty() {
+                return;
+            }
+            self.order_reopened_tabs();
+        }
+        self.password_prompt = self.waiting_prompts.pop_front();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.password_prompt.is_none() && !std::mem::take(&mut self.reopening).is_empty() && self.active.is_none() {
+            // The tab that was in front stayed locked: show another rather than Home.
+            self.active = self.views.len().checked_sub(1);
+        }
+    }
+
     fn finish_open(
         &mut self,
         name: &str,
@@ -1369,7 +1417,6 @@ impl CleonPdfApp {
         activate: bool,
     ) -> Result<DocId, String> {
         let id = self.session.commit_open(prepared);
-        self.password_prompt = None;
         // The reading-colours preference is app-wide: a newly opened document starts with it.
         // Idempotent: the engine returns `false` when the document has the setting already.
         self.session.set_reading_colors(id, self.reading_colors);
@@ -1812,7 +1859,7 @@ impl CleonPdfApp {
                     let before = self.views.len();
                     if let Err(error) = self.open_bytes(&name, Some(path.to_string()), bytes) {
                         self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &error)]);
-                    } else if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.as_deref() == Some(path)) {
+                    } else if let Some(prompt) = self.newest_prompt().filter(|p| p.path.as_deref() == Some(path)) {
                         prompt.then = then;
                     } else if self.views.len() > before {
                         if let Some(doc) = self.views.last().map(|view| view.id) {
@@ -1889,6 +1936,8 @@ impl CleonPdfApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.record_place(index);
         let id = self.views.remove(index).id;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reading.forget_mark(id);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) {
             if self.closed_tabs.len() == 10 {
@@ -3075,6 +3124,7 @@ impl eframe::App for CleonPdfApp {
                 self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
             }
         }
+        self.next_password_prompt();
         // Don't replace a pending prompt or import. A startup file may need its own password
         // prompt, so its bytes stay queued until the current interaction finishes.
         #[cfg(not(target_arch = "wasm32"))]

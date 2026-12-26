@@ -9,6 +9,8 @@
 //! cut in between loses the place, and one during the write loses the file. This one is replaced
 //! whole ([`crate::editing::write_atomically`]), on a thread of its own so the flush to disk never
 //! holds up scrolling. Local only, like the recent-files list, and cleared with it.
+//!
+//! A file is known by its path, and by its contents ([`FileMark`]) when it was moved or renamed.
 
 use crate::canvas::{Fit, PageLayout, display_token, parse_display_token};
 
@@ -96,11 +98,15 @@ pub(crate) use store::ReadingMemory;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod store {
+    use std::collections::HashMap;
     use std::fs::File;
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Arc, Weak};
     use std::time::Duration;
+
+    use cleonpdf_engine::DocId;
 
     use super::ReadingPosition;
     use crate::CleonPdfApp;
@@ -118,10 +124,134 @@ mod store {
     /// The file holds a few hundred short entries; anything much larger is not ours.
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+    /// How long a start waits for the CleonPDF before it to let go of the places.
+    const CLOSING: Duration = Duration::from_millis(500);
+    /// How much of each end of a file its [`FileMark`] covers.
+    const MARKED: usize = 64 * 1024;
+    /// How many entries of a folder are looked at for a renamed file.
+    const MAX_FOLDER: usize = 5000;
+
+    /// What tells a file apart from others wherever it is: its length and a hash of its two ends
+    /// (the end of a PDF changes with every save). A wrong match would only open a document at
+    /// another one's place, so this doesn't need to stand up to an attacker.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct FileMark {
+        len: u64,
+        hash: u64,
+    }
+
+    impl FileMark {
+        fn new(len: u64, head: &[u8], tail: &[u8]) -> Self {
+            // FNV-1a: the same in every version of CleonPDF, unlike the standard library's hasher.
+            let hash = head.iter().chain(tail).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+            Self { len, hash }
+        }
+
+        fn of(bytes: &[u8]) -> Self {
+            let head = bytes.get(..MARKED).unwrap_or(bytes);
+            let tail = bytes.get(bytes.len().saturating_sub(MARKED)..).unwrap_or(bytes);
+            Self::new(bytes.len() as u64, head, tail)
+        }
+
+        /// Whether the file at `path` is this one, reading no more than its two ends.
+        fn matches(self, path: &Path) -> bool {
+            use std::io::{Read, Seek, SeekFrom};
+            let read = || -> std::io::Result<bool> {
+                // The length first: a folder of other files costs no reading.
+                let meta = std::fs::metadata(path)?;
+                if !meta.is_file() || meta.len() != self.len {
+                    return Ok(false);
+                }
+                let mut f = File::open(path)?;
+                let (mut head, mut tail) = (Vec::new(), Vec::new());
+                f.by_ref().take(MARKED as u64).read_to_end(&mut head)?;
+                f.seek(SeekFrom::Start(self.len.saturating_sub(MARKED as u64)))?;
+                f.take(MARKED as u64).read_to_end(&mut tail)?;
+                Ok(Self::new(self.len, &head, &tail) == self)
+            };
+            read().unwrap_or(false)
+        }
+    }
+
+    /// What is remembered of one file.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Place {
+        /// Absolute.
+        path: String,
+        at: ReadingPosition,
+        mark: Option<FileMark>,
+        /// The file's number on its volume (macOS, where a file can be found by it).
+        inode: Option<u64>,
+    }
+
+    impl Place {
+        fn to_json(&self) -> serde_json::Value {
+            let mut v = serde_json::json!({ "path": self.path, "at": self.at.to_json() });
+            if let Some(m) = self.mark {
+                v["len"] = m.len.into();
+                v["hash"] = m.hash.into();
+            }
+            if let Some(n) = self.inode {
+                v["inode"] = n.into();
+            }
+            v
+        }
+
+        fn from_json(v: &serde_json::Value) -> Option<Self> {
+            Some(Self {
+                path: v["path"].as_str()?.to_string(),
+                at: ReadingPosition::from_json(&v["at"])?,
+                mark: v["len"].as_u64().zip(v["hash"].as_u64()).map(|(len, hash)| FileMark { len, hash }),
+                inode: v["inode"].as_u64(),
+            })
+        }
+
+        /// Where the file is now that it is no longer at `path`: under another name in the same
+        /// folder or, on macOS, anywhere on the same volume but the Trash.
+        fn find_moved(&self) -> Option<String> {
+            let mark = self.mark?;
+            #[cfg(target_os = "macos")]
+            if let Some(found) = self.inode.and_then(|inode| find_by_inode(Path::new(&self.path), inode))
+                && mark.matches(&found)
+            {
+                return Some(found.to_string_lossy().into_owned());
+            }
+            let is_pdf = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+            let entries = std::fs::read_dir(Path::new(&self.path).parent()?).ok()?;
+            let found = entries.take(MAX_FOLDER).flatten().map(|e| e.path()).find(|p| is_pdf(p) && mark.matches(p))?;
+            Some(found.to_string_lossy().into_owned())
+        }
+    }
+
+    /// The path of file number `inode` on the volume `old` was on. macOS serves files by number
+    /// under `/.vol/<device>/`; the device number changes between restarts, so it comes from the
+    /// nearest folder of `old` that is still there.
+    #[cfg(target_os = "macos")]
+    fn find_by_inode(old: &Path, inode: u64) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::MetadataExt;
+        let device = old.ancestors().skip(1).find_map(|p| std::fs::metadata(p).ok())?.dev();
+        let file = File::open(format!("/.vol/{device}/{inode}")).ok()?;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(rustix::fs::getpath(&file).ok()?.into_bytes()));
+        let trashed = path.components().any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes");
+        (!trashed).then_some(path)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn inode(path: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| m.ino())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn inode(_: &str) -> Option<u64> {
+        None
+    }
+
     /// What the file holds.
     #[derive(Debug, Default)]
     struct Saved {
-        places: Vec<(String, ReadingPosition)>,
+        places: Vec<Place>,
         session: Option<LastSession>,
         /// Starts in a row that ended before the app had settled.
         unfinished: u64,
@@ -138,20 +268,13 @@ mod store {
                 log::warn!("the saved reading places can't be read; starting afresh");
                 return Self::default();
             };
-            let places = v["places"].as_array().map_or_else(Vec::new, |places| {
-                places
-                    .iter()
-                    .filter_map(|p| Some((p["path"].as_str()?.to_string(), ReadingPosition::from_json(&p["at"])?)))
-                    .take(MAX_PLACES)
-                    .collect()
-            });
+            let places = v["places"].as_array().map_or_else(Vec::new, |places| places.iter().filter_map(Place::from_json).take(MAX_PLACES).collect());
             let session = v["session"].is_object().then(|| LastSession::from_json(&v["session"]));
             Self { places, session, unfinished: v["unfinished_starts"].as_u64().unwrap_or(0) }
         }
 
         fn save(&self, file: &Path) -> std::io::Result<()> {
-            let places: Vec<serde_json::Value> =
-                self.places.iter().map(|(path, at)| serde_json::json!({ "path": path, "at": at.to_json() })).collect();
+            let places: Vec<serde_json::Value> = self.places.iter().map(Place::to_json).collect();
             let v = serde_json::json!({ "places": places, "session": self.session, "unfinished_starts": self.unfinished });
             if let Some(dir) = file.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -164,7 +287,7 @@ mod store {
     #[derive(Default)]
     struct Update {
         /// Places of the files this window has shown; the file's other entries stay.
-        places: Vec<(String, ReadingPosition)>,
+        places: Vec<Place>,
         /// The open files (`Some(None)`: keep no list), or `None` to leave the list alone.
         session: Option<Option<LastSession>>,
         unfinished: u64,
@@ -192,6 +315,19 @@ mod store {
         }
     }
 
+    /// [`lock`], waiting a moment for a CleonPDF that is just closing: started again right after
+    /// quitting, it must not take the one going away for another window and open nothing.
+    fn lock_at_start(file: &Path) -> Option<Option<File>> {
+        let end = std::time::Instant::now() + CLOSING;
+        loop {
+            let held = lock(file);
+            if held.is_some() || std::time::Instant::now() >= end {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Write updates until the app lets go of its end. The lock goes with the thread.
     fn write_updates(file: &Path, mut held: Option<Option<File>>, updates: &Receiver<Update>) {
         let mut failing = false;
@@ -213,8 +349,8 @@ mod store {
             let kept = std::mem::take(&mut saved.places);
             saved.places = update.places;
             if !update.forget_all {
-                let fresh: std::collections::HashSet<String> = saved.places.iter().map(|(p, _)| p.clone()).collect();
-                saved.places.extend(kept.into_iter().filter(|(p, _)| !fresh.contains(p) && !update.forgotten.contains(p)));
+                let fresh: std::collections::HashSet<String> = saved.places.iter().map(|p| p.path.clone()).collect();
+                saved.places.extend(kept.into_iter().filter(|p| !fresh.contains(&p.path) && !update.forgotten.contains(&p.path)));
             }
             saved.places.truncate(MAX_PLACES);
             if held.is_some() {
@@ -238,11 +374,21 @@ mod store {
         }
     }
 
+    /// The mark of an open document, with what it was made from.
+    struct Marked {
+        bytes: Weak<Vec<u8>>,
+        path: String,
+        mark: FileMark,
+        inode: Option<u64>,
+    }
+
     /// The app's side: the places of the files shown since it started, and the way to the disk.
     #[derive(Default)]
     pub(crate) struct ReadingMemory {
         /// Most recently moved in first.
-        places: Vec<(String, ReadingPosition)>,
+        places: Vec<Place>,
+        /// The marks of the open documents, and which saved bytes each was made from.
+        marks: HashMap<DocId, Marked>,
         /// `None` keeps places for this run only (tests, embedders).
         file: Option<PathBuf>,
         writer: Option<(Sender<Update>, std::thread::JoinHandle<()>)>,
@@ -258,27 +404,53 @@ mod store {
     }
 
     impl ReadingMemory {
-        fn record(&mut self, path: String, at: ReadingPosition) {
-            if let Some(i) = self.places.iter().position(|(p, _)| *p == path) {
-                if self.places.get(i).is_some_and(|(_, old)| *old == at) {
+        fn record(&mut self, place: Place) {
+            if let Some(i) = self.places.iter().position(|p| p.path == place.path) {
+                if self.places.get(i) == Some(&place) {
                     return;
                 }
                 self.places.remove(i);
             }
-            self.forgotten.retain(|p| *p != path);
-            self.places.insert(0, (path, at));
+            self.forgotten.retain(|p| *p != place.path);
+            self.places.insert(0, place);
             self.places.truncate(MAX_PLACES);
         }
 
-        fn find(&self, path: &str) -> Option<ReadingPosition> {
-            if let Some((_, at)) = self.places.iter().find(|(p, _)| p == path) {
-                return Some(*at);
+        /// Everything remembered now, this window's first. The file is read again each time:
+        /// another window may have shown more since.
+        fn all(&self) -> Vec<Place> {
+            let mut all = self.places.clone();
+            if !self.cleared
+                && let Some(file) = &self.file
+            {
+                let saved = Saved::load(file).places;
+                all.extend(saved.into_iter().filter(|s| !self.forgotten.contains(&s.path) && !self.places.iter().any(|p| p.path == s.path)));
             }
-            if self.cleared || self.forgotten.iter().any(|p| p == path) {
-                return None;
+            all
+        }
+
+        /// The place in the file at `path` or, when that path is new, in the same file under the
+        /// path it had before.
+        fn find(&self, path: &str, mark: Option<FileMark>) -> Option<Place> {
+            let mut all = self.all();
+            let i = all.iter().position(|p| p.path == path).or_else(|| all.iter().position(|p| mark.is_some() && p.mark == mark))?;
+            Some(all.swap_remove(i))
+        }
+
+        /// The mark and file number of open document `doc`, made again only after its file was
+        /// saved or reloaded.
+        fn mark(&mut self, doc: DocId, bytes: &Arc<Vec<u8>>, path: &str) -> (FileMark, Option<u64>) {
+            if let Some(m) = self.marks.get(&doc).filter(|m| m.bytes.as_ptr() == Arc::as_ptr(bytes) && m.path == path) {
+                return (m.mark, m.inode);
             }
-            // Read again each time: another window may have shown the file since.
-            Saved::load(self.file.as_deref()?).places.into_iter().find(|(p, _)| p == path).map(|(_, at)| at)
+            let (mark, inode) = (FileMark::of(bytes), inode(path));
+            self.marks.insert(doc, Marked { bytes: Arc::downgrade(bytes), path: path.to_string(), mark, inode });
+            (mark, inode)
+        }
+
+        /// Document `doc` was closed.
+        pub(crate) fn forget_mark(&mut self, doc: DocId) {
+            self.marks.remove(&doc);
         }
 
         fn send(&mut self, session: Option<Option<LastSession>>, done: Option<Sender<()>>) {
@@ -312,7 +484,7 @@ mod store {
         /// `file` holds is newer than the settings. When another CleonPDF window is running, its
         /// files are not opened a second time here.
         pub fn enable_reading_memory(&mut self, file: PathBuf) {
-            let held = lock(&file);
+            let held = lock_at_start(&file);
             let saved = Saved::load(&file);
             if held.is_none() {
                 self.last_session = LastSession::default();
@@ -346,20 +518,31 @@ mod store {
 
         /// Take view `index` back to where the reader left `path`, if that is known.
         pub(crate) fn restore_place(&mut self, index: usize, path: &str) {
-            if let Some(at) = self.reading.find(&absolute(path))
-                && let Some(view) = self.views.get_mut(index)
-            {
-                view.restore_position(at);
+            let path = absolute(path);
+            let mark = self.views.get(index).and_then(|v| self.session.get(v.id)).map(|d| FileMark::of(&d.saved_bytes()));
+            let Some(place) = self.reading.find(&path, mark) else { return };
+            if let Some(view) = self.views.get_mut(index) {
+                view.restore_position(place.at);
             }
+            // Moved, not copied: the old path is of no more use.
+            if place.path != path && !Path::new(&place.path).exists() {
+                self.reading.places.retain(|p| p.path != place.path);
+                self.reading.forgotten.push(place.path);
+            }
+        }
+
+        /// Where the file that was at `path` is now, when it was moved or renamed.
+        pub(crate) fn find_moved_file(&self, path: &str) -> Option<String> {
+            self.reading.all().iter().find(|p| p.path == path)?.find_moved()
         }
 
         /// Note where view `index` is.
         pub(crate) fn record_place(&mut self, index: usize) {
             let Some(view) = self.views.get(index) else { return };
-            let path = self.session.get(view.id).and_then(|d| d.path.as_deref()).map(absolute);
-            if let Some((path, at)) = path.zip(view.reading_position()) {
-                self.reading.record(path, at);
-            }
+            let (Some(doc), Some(at)) = (self.session.get(view.id), view.reading_position()) else { return };
+            let Some(path) = doc.path.as_deref().map(absolute) else { return };
+            let (mark, inode) = self.reading.mark(view.id, &doc.saved_bytes(), &path);
+            self.reading.record(Place { path, at, mark: Some(mark), inode });
         }
 
         fn record_places(&mut self) {
@@ -393,7 +576,8 @@ mod store {
             }
             let session = self.session_for_disk();
             let mut hash = DefaultHasher::new();
-            for (path, at) in &self.reading.places {
+            for Place { path, at, mark, .. } in &self.reading.places {
+                mark.map(|m| m.hash).hash(&mut hash);
                 (path, at.current, at.page, at.x.to_bits(), at.y.to_bits(), at.zoom.to_bits()).hash(&mut hash);
                 (at.fit as u8, display_name(at), at.cover, at.rotation).hash(&mut hash);
             }
@@ -442,7 +626,7 @@ mod store {
         /// The user removed `path` from the recent files.
         pub(crate) fn forget_place(&mut self, path: &str) {
             let path = absolute(path);
-            self.reading.places.retain(|(p, _)| *p != path);
+            self.reading.places.retain(|p| p.path != path);
             self.reading.forgotten.push(path);
             self.record_places();
         }
@@ -472,6 +656,14 @@ mod store {
             }
         }
 
+        fn entry(path: &str, page: usize) -> Place {
+            Place { path: path.into(), at: place(page), mark: Some(FileMark { len: u64::MAX, hash: u64::MAX - page as u64 }), inode: Some(7) }
+        }
+
+        fn found(app: &CleonPdfApp, path: &str) -> Option<ReadingPosition> {
+            app.reading.find(path, None).map(|p| p.at)
+        }
+
         struct Dir(PathBuf);
         impl Dir {
             fn new(name: &str) -> Self {
@@ -492,7 +684,7 @@ mod store {
         #[test]
         fn a_place_survives_the_file_to_the_last_bit() {
             let dir = Dir::new("bits");
-            let saved = Saved { places: vec![("/a.pdf".into(), place(41))], session: None, unfinished: 1 };
+            let saved = Saved { places: vec![entry("/a.pdf", 41)], session: None, unfinished: 1 };
             saved.save(&dir.file()).unwrap();
             let back = Saved::load(&dir.file());
             assert_eq!((back.places, back.unfinished), (saved.places, 1));
@@ -528,19 +720,19 @@ mod store {
             let files = |name: &str| LastSession { files: vec![crate::last_session::SessionFile { path: name.into(), page: 0 }], active: None };
             let mut first = CleonPdfApp::new();
             first.enable_reading_memory(dir.file());
-            first.reading.record("/a.pdf".into(), place(1));
+            first.reading.record(entry("/a.pdf", 1));
             first.reading.send_and_wait(Some(Some(files("/a.pdf"))));
             let mut second = CleonPdfApp::new();
             second.last_session = files("/from-settings.pdf");
             second.enable_reading_memory(dir.file());
             assert_eq!(second.last_session, LastSession::default(), "the first window's files don't open twice");
-            assert_eq!(second.reading.find("/a.pdf"), Some(place(1)));
-            second.reading.record("/b.pdf".into(), place(2));
+            assert_eq!(found(&second, "/a.pdf"), Some(place(1)));
+            second.reading.record(entry("/b.pdf", 2));
             second.reading.send_and_wait(Some(Some(files("/b.pdf"))));
-            first.reading.record("/a.pdf".into(), place(9));
+            first.reading.record(entry("/a.pdf", 9));
             first.reading.send_and_wait(Some(Some(files("/a.pdf"))));
             let s = Saved::load(&dir.file());
-            assert_eq!(s.places, [("/a.pdf".to_string(), place(9)), ("/b.pdf".to_string(), place(2))]);
+            assert_eq!(s.places, [entry("/a.pdf", 9), entry("/b.pdf", 2)]);
             assert_eq!(s.session, Some(files("/a.pdf")));
             // The first window closes: from then on the second one's files are the session.
             first.finish_reading_memory();
@@ -548,20 +740,38 @@ mod store {
             assert_eq!(Saved::load(&dir.file()).session, Some(files("/b.pdf")));
         }
 
+        /// Quit and start again at once: the old one may hold the lock a little longer.
+        #[test]
+        fn a_start_waits_for_the_cleonpdf_that_is_closing() {
+            let dir = Dir::new("closing");
+            let session = LastSession { files: vec![crate::last_session::SessionFile { path: "/a.pdf".into(), page: 0 }], active: None };
+            Saved { session: Some(session.clone()), ..Default::default() }.save(&dir.file()).unwrap();
+            let closing = lock(&dir.file()).unwrap();
+            assert!(closing.is_some() && lock(&dir.file()).is_none());
+            let ends = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(closing);
+            });
+            let mut app = CleonPdfApp::new();
+            app.enable_reading_memory(dir.file());
+            ends.join().unwrap();
+            assert_eq!(app.last_session, session);
+        }
+
         #[test]
         fn clearing_the_recent_files_clears_the_places() {
             let dir = Dir::new("clear");
             // Windows adds the drive to these.
             let (a, b) = (absolute("/a.pdf"), absolute("/b.pdf"));
-            Saved { places: vec![(a.clone(), place(1)), (b.clone(), place(2))], ..Default::default() }.save(&dir.file()).unwrap();
+            Saved { places: vec![entry(&a, 1), entry(&b, 2)], ..Default::default() }.save(&dir.file()).unwrap();
             let mut app = CleonPdfApp::new();
             app.enable_reading_memory(dir.file());
             app.forget_place(&a);
-            assert_eq!((app.reading.find(&a), app.reading.find(&b)), (None, Some(place(2))));
+            assert_eq!((found(&app, &a), found(&app, &b)), (None, Some(place(2))));
             app.reading.send_and_wait(None);
-            assert_eq!(Saved::load(&dir.file()).places, [(b.clone(), place(2))]);
+            assert_eq!(Saved::load(&dir.file()).places, [entry(&b, 2)]);
             app.forget_places();
-            assert_eq!(app.reading.find(&b), None);
+            assert_eq!(found(&app, &b), None);
             app.reading.send_and_wait(None);
             assert!(Saved::load(&dir.file()).places.is_empty());
         }

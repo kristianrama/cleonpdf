@@ -101,6 +101,9 @@ impl Eq for SourceIdentity {}
 #[derive(Clone)]
 pub struct Document {
     data: Arc<Vec<u8>>,
+    /// Set while the state is parked on a longer version of its file ([`Self::park`]): how much
+    /// of `data` is its own.
+    parked: Option<usize>,
     source_identity: Arc<()>,
     entries: Arc<BTreeMap<u32, XrefEntry>>,
     trailer: Dict,
@@ -239,6 +242,7 @@ impl Document {
             full_save: false,
             out_security: None,
             out_encrypt_num: None,
+            parked: None,
         };
         let mut pages = Dict::new();
         pages.set(b"Type".to_vec(), Object::name("Pages"));
@@ -304,6 +308,7 @@ impl Document {
             full_save: false,
             out_security: None,
             out_encrypt_num: None,
+            parked: None,
         };
         let mut log = Vec::new();
         if headerless {
@@ -990,6 +995,75 @@ impl Document {
         }
         numbers.extend(source.filter_map(|(&num, entry)| (!matches!(entry, XrefEntry::Free { .. })).then_some(num)));
         numbers
+    }
+
+    /// Keep `states` (undo history) on `file` instead of on earlier versions of it. An
+    /// incremental save begins with the very bytes it was made from, so without this the history
+    /// would hold one more copy of the whole file for each save. A state whose file is not the
+    /// beginning of `file` stays as it is. Call [`Self::unpark`] on a parked state before using
+    /// it: until then [`Self::bytes`] is the longer file.
+    pub fn park<'a>(states: impl IntoIterator<Item = &'a mut Self>, file: &Arc<Vec<u8>>) {
+        // The states share a few versions of the file: compare each once.
+        let mut compared: Vec<(Arc<Vec<u8>>, bool)> = Vec::new();
+        for state in states {
+            if Arc::ptr_eq(&state.data, file) {
+                continue;
+            }
+            let begins = match compared.iter().find(|(data, _)| Arc::ptr_eq(data, &state.data)) {
+                Some((_, begins)) => *begins,
+                None => {
+                    let begins = file.starts_with(&state.data);
+                    compared.push((state.data.clone(), begins));
+                    begins
+                }
+            };
+            if begins {
+                let own = state.parked.unwrap_or(state.data.len());
+                state.move_to(file);
+                state.parked = Some(own);
+            }
+        }
+    }
+
+    /// Whether this state waits for [`Self::unpark`].
+    pub fn is_parked(&self) -> bool {
+        self.parked.is_some()
+    }
+
+    /// Make a parked state usable again, on a copy of its own version of the file. `others` that
+    /// were parked with the same version share the copy. Does nothing to a state that isn't
+    /// parked.
+    pub fn unpark<'a>(&mut self, others: impl IntoIterator<Item = &'a mut Self>) {
+        let Some(len) = self.parked.take() else { return };
+        let long = self.data.clone();
+        let own = Arc::new(long.get(..len).unwrap_or(&long).to_vec());
+        self.move_to(&own);
+        for other in others {
+            if other.parked == Some(len) && Arc::ptr_eq(&other.data, &long) {
+                other.move_to(&own);
+                other.parked = None;
+            }
+        }
+    }
+
+    /// Use `to`, which holds the same bytes at the same places, instead of `data`, and let go of
+    /// `data`: streams that point into it point into `to`, and what was parsed from it is parsed
+    /// again when needed.
+    fn move_to(&mut self, to: &Arc<Vec<u8>>) {
+        let from = std::mem::replace(&mut self.data, to.clone());
+        for slot in self.overlay.values_mut() {
+            if let Slot::Set(_, object) = slot
+                && let Object::Stream(s) = &**object
+                && s.raw.shares(&from)
+            {
+                let mut s = s.clone();
+                s.raw = s.raw.moved_to(to);
+                *object = Arc::new(Object::Stream(s));
+            }
+        }
+        // Only copies of what the file says: safe to drop even if a panic poisoned the lock.
+        self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.objstms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Rebase this document on bytes written by the writer (after a save): edits become part of

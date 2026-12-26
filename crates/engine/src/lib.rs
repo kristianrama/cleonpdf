@@ -241,6 +241,26 @@ fn scope_of(edit: &Edit) -> Scope {
     }
 }
 
+/// What [`Session::save`] wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// The size of the file.
+    pub bytes: usize,
+    /// Whether the edits were appended to the file as it was, rather than all of it rewritten.
+    pub incremental: bool,
+}
+
+/// How far [`Session::save`] got.
+#[derive(Debug)]
+pub enum SaveError<E> {
+    /// The file could not be made, or would not have reopened. Nothing was written.
+    NotMade(EditError),
+    /// Writing it failed.
+    NotWritten(E),
+    /// It was written, but the document could not go on from it.
+    NotReopened(EditError),
+}
+
 /// One undo/redo step: its label, the document state, its passwords, and what it changed.
 type Snapshot = (Label, cleonpdf_cos::Document, Keys, Scope);
 
@@ -3645,8 +3665,14 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         doc.edit_notices.clear();
+        // A state from before a save gets its own version of the file back: let go of the working
+        // file before that copy is made.
+        if doc.editor.as_ref().and_then(|e| e.undo.last()).is_some_and(|s| s.1.is_parked()) {
+            Self::release_working(doc);
+        }
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, mut prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        prev.unpark(editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1));
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         editor.redo.push((label.clone(), current, current_keys, scope));
@@ -3660,8 +3686,14 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         doc.edit_notices.clear();
+        // A state from before a save gets its own version of the file back: let go of the working
+        // file before that copy is made.
+        if doc.editor.as_ref().and_then(|e| e.redo.last()).is_some_and(|s| s.1.is_parked()) {
+            Self::release_working(doc);
+        }
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, mut next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        next.unpark(editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1));
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         editor.undo.push((label.clone(), current, current_keys, scope));
@@ -3926,6 +3958,41 @@ impl Session {
         cleonpdf_render::check_pages(bytes.clone(), doc.password.as_deref(), doc.info.pages.len()).map_err(|e| EditError::Reopen(e.to_string()))
     }
 
+    /// Save: make the file ([`Self::save_full_bytes`] when `full`, else [`Self::save_bytes`]),
+    /// check that it reopens, hand it to `write`, and record it as saved to `path`.
+    ///
+    /// The working file is let go of first, so at most two copies of a large file are in memory
+    /// at once, the one last saved and the new one (gap 13). Doing the steps one by one holds
+    /// three. When nothing was saved, the working file is made again and the document is as it
+    /// was, still unsaved; the caller has to draw its pages again.
+    pub fn save<E>(
+        &mut self,
+        id: DocId,
+        full: bool,
+        path: Option<String>,
+        write: impl FnOnce(&[u8]) -> Result<(), E>,
+    ) -> Result<Saved, SaveError<E>> {
+        let doc = self.doc_mut(id).map_err(SaveError::NotMade)?;
+        Self::release_working(doc);
+        let made = if full { self.save_full_bytes(id) } else { self.save_bytes(id) };
+        let written = made.and_then(|b| self.check_save(id, &b).map(|()| b)).map_err(SaveError::NotMade).and_then(|b| match write(&b) {
+            Ok(()) => Ok(b),
+            Err(e) => Err(SaveError::NotWritten(e)),
+        });
+        let saved = written.and_then(|bytes| {
+            let incremental = !full && self.get(id).is_some_and(|d| bytes.starts_with(&d.saved_bytes()));
+            let saved = Saved { bytes: bytes.len(), incremental };
+            self.mark_saved(id, bytes, path).map(|()| saved).map_err(SaveError::NotReopened)
+        });
+        if saved.is_err()
+            && let Ok(doc) = self.doc_mut(id)
+            && !matches!(guard(|| Self::refresh(doc)), Ok(Ok(())))
+        {
+            Self::show_released(doc);
+        }
+        saved
+    }
+
     /// Record a successful save of `bytes` (to `path`, if any): rebase editing on the saved file
     /// so the next save appends only newer edits. Undo history is kept.
     pub fn mark_saved(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
@@ -3935,6 +4002,9 @@ impl Session {
             // password when known, so saving never downgrades this session's rights).
             editor.cos = cleonpdf_cos::Document::open_with_password(bytes.clone(), editor.keys.reopen.as_deref())
                 .map_err(|e| EditError::Reopen(e.to_string()))?;
+            // The undo history would otherwise keep every file saved so far.
+            let history = editor.undo.iter_mut().chain(editor.redo.iter_mut()).map(|s| &mut s.1);
+            cleonpdf_cos::Document::park(history, &bytes);
         }
         if let Some(p) = path {
             doc.name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
