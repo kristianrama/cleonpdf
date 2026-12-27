@@ -375,7 +375,9 @@ pub fn show(app: &mut crate::CleonPdfApp, ui: &mut egui::Ui) {
         let _ = sync(&mut workspace, app);
     }
     let mut style = DockStyle::from_ui(ui);
-    style.min_pane = 96.0;
+    let compact = app.tools_compact;
+    // Panes keep at least this much room; the Tools panel shrunk to its icons is narrower.
+    style.min_pane = if compact { crate::panels::TOOLS_RAIL_WIDTH } else { 96.0 };
     style.float_label = crate::i18n::t("Float panel").into();
     style.close_label = crate::i18n::t("Close panel").into();
     style.move_label = crate::i18n::t("Move to group").into();
@@ -402,7 +404,7 @@ pub fn show(app: &mut crate::CleonPdfApp, ui: &mut egui::Ui) {
         &style,
         |panel| crate::i18n::t(panel.label()).into(),
         permissions,
-        panel_limits,
+        |panel| panel_limits(panel, compact),
         |ui, panel| match panel {
             Panel::Canvas => {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, t.pasteboard);
@@ -438,9 +440,13 @@ pub fn show(app: &mut crate::CleonPdfApp, ui: &mut egui::Ui) {
     }
 }
 
-fn panel_limits(panel: &Panel) -> PanelLimits {
+/// `tools_compact`: the Tools panel is shrunk to its icons. Its saved width is left as it is, so
+/// widening it again brings that width back.
+fn panel_limits(panel: &Panel, tools_compact: bool) -> PanelLimits {
+    let rail = crate::panels::TOOLS_RAIL_WIDTH;
     let (min, max_width) = match panel {
         Panel::Canvas => (egui::vec2(160.0, 160.0), 1_000_000.0),
+        Panel::Tools if tools_compact => (egui::vec2(rail, 120.0), rail),
         Panel::Tools => (egui::vec2(240.0, 120.0), 520.0),
         Panel::Inspector => (egui::vec2(260.0, 120.0), 520.0),
     };

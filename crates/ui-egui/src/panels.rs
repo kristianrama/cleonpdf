@@ -10,51 +10,105 @@ use crate::{CleonPdfApp, LeftPanel, RightPanel, icons, widgets};
 
 const COLLAPSED_TOOLS: usize = 14;
 
+/// Width of the Tools panel shrunk to its icons ([`CleonPdfApp::tools_compact`]).
+pub const TOOLS_RAIL_WIDTH: f32 = 56.0;
+
 fn hue(g: &ToolGroup) -> Color32 {
     Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2])
 }
 
 pub fn left_panel(app: &mut CleonPdfApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin { left: 14, right: 10, top: 12, bottom: 10 }).stroke(Stroke::new(1.0, t.divider)).show(
-        ui,
-        |ui| match app.left {
+    let panel = ui.max_rect();
+    let compact = app.tools_compact;
+    let margin =
+        if compact { egui::Margin { left: 6, right: 6, top: 12, bottom: 10 } } else { egui::Margin { left: 14, right: 10, top: 12, bottom: 10 } };
+    egui::Frame::NONE.fill(t.panel).inner_margin(margin).stroke(Stroke::new(1.0, t.divider)).show(ui, |ui| {
+        if compact {
+            tool_rail(app, ui, &t);
+            return;
+        }
+        match app.left {
             LeftPanel::AllTools => all_tools(app, ui, &t),
             LeftPanel::Tool(id) => match catalog::group(id) {
                 Some(g) => tool_detail(app, ui, &t, g),
                 None => app.left = LeftPanel::AllTools,
             },
-        },
-    );
+        }
+    });
+    if compact_toggle(ui, &t, panel, compact, app.docking.tools_on_right()).clicked() {
+        app.tools_compact = !compact;
+    }
 }
 
-fn panel_header(ui: &mut egui::Ui, t: &Tokens, title: &str, back: bool) -> (bool, bool) {
+/// The arrow halfway down the panel's inner edge: it shrinks the panel to its icons and widens it
+/// back to icons with names. Drawn last, over the panel's contents.
+fn compact_toggle(ui: &mut egui::Ui, t: &Tokens, panel: Rect, compact: bool, on_right: bool) -> egui::Response {
+    let size = vec2(14.0, 40.0);
+    let x = if on_right { panel.left() + size.x / 2.0 + 1.0 } else { panel.right() - size.x / 2.0 - 1.0 };
+    let rect = Rect::from_center_size(pos2(x, panel.center().y), size);
+    let label = if compact { tl!("Expand") } else { tl!("Collapse") };
+    let resp = ui.interact(rect, ui.id().with("tools-compact-toggle"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let fill = if resp.hovered() { t.selected } else { t.chrome };
+    ui.painter().rect(rect, CornerRadius::same(5), fill, Stroke::new(1.0, t.divider), egui::StrokeKind::Inside);
+    // Pointing the way the panel will move: outwards to widen it, inwards to shrink it.
+    let outwards = compact != on_right;
+    let icon = if outwards { "chevron-right" } else { "chevron-left" };
+    icons::paint(ui, rect, icon, 12.0, if resp.hovered() { t.text } else { t.text_muted });
+    theme::hand(resp).on_hover_text(label)
+}
+
+/// The panel shrunk to its icons: one per tool, the open one marked. A click opens that tool's
+/// panel at full width.
+fn tool_rail(app: &mut CleonPdfApp, ui: &mut egui::Ui, t: &Tokens) {
+    let current = match app.left {
+        LeftPanel::Tool(id) => Some(id),
+        LeftPanel::AllTools => None,
+    };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            for g in TOOL_GROUPS {
+                if rail_button(ui, t, g, current == Some(g.id)).clicked() {
+                    app.tools_compact = false;
+                    app.select_tool(g.id);
+                }
+            }
+        });
+    });
+}
+
+fn rail_button(ui: &mut egui::Ui, t: &Tokens, g: &ToolGroup, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 34.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, tl!(g.label)));
+    if selected {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), t.selected);
+    }
+    let press = theme::Press::track(ui, &resp);
+    press.wash(ui, rect, 6, false);
+    icons::paint(ui, rect.translate(press.offset()), g.icon, 19.0, hue(g));
+    theme::hand(resp).on_hover_text(tl!(g.label))
+}
+
+fn panel_header(ui: &mut egui::Ui, t: &Tokens, title: &str, back: bool) -> bool {
     let mut go_back = false;
-    let mut close = false;
     ui.horizontal(|ui| {
         if back && icons::button(ui, "chevron-left", 26.0, false, tl!("Back to all tools")).clicked() {
             go_back = true;
         }
-        // Reserve space for Close before laying out the translated title. Long tool names
-        // must never expand the fixed-width sidebar or push the Close control off-screen.
-        let title_width = (ui.available_width() - 26.0 - ui.spacing().item_spacing.x).max(1.0);
+        // Long tool names must never expand the fixed-width sidebar.
+        let title_width = ui.available_width().max(1.0);
         ui.add_sized([title_width, 26.0], egui::Label::new(egui::RichText::new(tl!(title)).font(theme::semibold(15.5)).color(t.text)).truncate())
             .on_hover_text(tl!(title));
-        if icons::button(ui, "x", 26.0, false, tl!("Close panel")).clicked() {
-            close = true;
-        }
     });
     ui.add_space(2.0);
     ui.separator();
     ui.add_space(4.0);
-    (go_back, close)
+    go_back
 }
 
 fn all_tools(app: &mut CleonPdfApp, ui: &mut egui::Ui, t: &Tokens) {
-    let (_, close) = panel_header(ui, t, "All tools", false);
-    if close {
-        app.left_open = false;
-    }
+    panel_header(ui, t, "All tools", false);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let shown = if app.all_tools_expanded { TOOL_GROUPS.len() } else { COLLAPSED_TOOLS.min(TOOL_GROUPS.len()) };
         for g in &TOOL_GROUPS[..shown] {
@@ -137,13 +191,9 @@ fn tool_row(ui: &mut egui::Ui, t: &Tokens, g: &ToolGroup) -> egui::Response {
 }
 
 fn tool_detail(app: &mut CleonPdfApp, ui: &mut egui::Ui, t: &Tokens, g: &'static ToolGroup) {
-    let (back, close) = panel_header(ui, t, g.label, true);
-    if back {
+    if panel_header(ui, t, g.label, true) {
         app.left = LeftPanel::AllTools;
         app.mode = crate::Mode::AllTools;
-    }
-    if close {
-        app.left_open = false;
     }
     if let Availability::Planned(m) = g.availability {
         egui::Frame::NONE.fill(t.accent_soft).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
