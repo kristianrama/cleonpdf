@@ -568,6 +568,9 @@ pub struct CleonPdfApp {
     pub palette_open: bool,
     pub palette_query: String,
     pub all_tools_expanded: bool,
+    /// The Tools panel is shrunk to its icons (the arrow halfway down its edge widens it again,
+    /// with the tools' names). Kept between runs.
+    pub tools_compact: bool,
     pub recent: Vec<RecentFile>,
     /// Preferences: reopen the files that were open when CleonPDF last closed (#442). On unless
     /// the user turns it off.
@@ -996,6 +999,7 @@ impl CleonPdfApp {
             palette_open: false,
             palette_query: String::new(),
             all_tools_expanded: false,
+            tools_compact: false,
             recent: Vec::new(),
             reopen_last_session: true,
             last_session: Default::default(),
@@ -2353,6 +2357,7 @@ impl CleonPdfApp {
         });
         // Outside `json!`, whose expansion is at the compiler's recursion limit. The desktop app
         // reads this one before its window exists (apps/cleonpdf `saved_glass`).
+        settings["tools_compact"] = serde_json::Value::Bool(self.tools_compact);
         settings["window_glass"] = serde_json::Value::Bool(self.window_glass);
         settings["timestamp_server"] = serde_json::Value::String(self.timestamp_server.clone());
         settings["timestamp_servers"] = serde_json::json!(self.timestamp_servers);
@@ -2382,6 +2387,7 @@ impl CleonPdfApp {
                 v.get("docking_left_open").and_then(serde_json::Value::as_bool).unwrap_or(self.docking.layout.contains(&docking::Panel::Tools));
             self.right = v.get("docking_right").and_then(|value| serde_json::from_value(value.clone()).ok()).flatten();
         }
+        self.tools_compact = v["tools_compact"].as_bool().unwrap_or(false);
         self.combine_columns = combine_ui::Columns::from_json(&v["combine_columns"]);
         if let Some(view) = v["combine_view"].as_str().and_then(combine_ui::CombineView::parse) {
             self.combine_view = view;
@@ -2705,6 +2711,7 @@ impl CleonPdfApp {
                 }
             }
             ("tools", _) => self.all_tools_expanded = value != "collapsed",
+            ("tools_panel", _) => self.tools_compact = value == "compact",
             ("palette", _) => {
                 self.palette_open = true;
                 self.palette_query = value.to_string();

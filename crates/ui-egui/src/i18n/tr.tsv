@@ -2287,6 +2287,8 @@ animation effects	Off	Kapalı
 	Opening the browser's print dialog…	Tarayıcının yazdırma penceresi açılıyor…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Tarayıcıdan yazdırılamadı ({e}); bunun yerine yazdırmak için {name} indirildi
 	Tools panel side	Araçlar panelinin yeri
+	Shrink tools panel	Araçlar panelini daralt
+	Widen tools panel	Araçlar panelini genişlet
 	Add comment	Yorum ekle
 	Change tag properties	Etiket özelliklerini değiştir
 # Accessibility structure tags.

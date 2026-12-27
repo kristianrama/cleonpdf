@@ -2316,6 +2316,8 @@ animation effects	Off	Desativados
 	Opening the browser's print dialog…	Abrindo a caixa de diálogo de impressão do navegador…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Não foi possível imprimir pelo navegador ({e}); {name} foi baixado para impressão
 	Tools panel side	Lado do painel Ferramentas
+	Shrink tools panel	Recolher o painel Ferramentas
+	Widen tools panel	Expandir o painel Ferramentas
 	Add comment	Adicionar comentário
 	Change tag properties	Alterar propriedades da tag
 # Accessibility structure tags.

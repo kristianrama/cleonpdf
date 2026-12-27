@@ -2301,6 +2301,8 @@ animation effects	Off	Ki
 	Opening the browser's print dialog…	A böngésző nyomtatási párbeszédablakának megnyitása…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Nem sikerült nyomtatni a böngészőből ({e}); helyette a(z) {name} letöltődött nyomtatáshoz
 	Tools panel side	Az Eszközök panel oldala
+	Shrink tools panel	Az Eszközök panel szűkítése
+	Widen tools panel	Az Eszközök panel szélesítése
 	Add comment	Megjegyzés hozzáadása
 	Change tag properties	Címke tulajdonságainak módosítása
 # Accessibility structure tags.

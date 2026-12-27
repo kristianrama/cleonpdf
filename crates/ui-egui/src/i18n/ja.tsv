@@ -2302,6 +2302,8 @@ animation effects	Off	オフ
 	Opening the browser's print dialog…	ブラウザーの印刷ダイアログを開いています…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	ブラウザーから印刷できませんでした ({e})。代わりに印刷用の {name} をダウンロードしました
 	Tools panel side	ツールパネルの位置
+	Shrink tools panel	ツールパネルを縮小
+	Widen tools panel	ツールパネルを拡大
 	Add comment	コメントを追加
 	Change tag properties	タグのプロパティを変更
 # Accessibility structure tags.

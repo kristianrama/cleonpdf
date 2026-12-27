@@ -2289,6 +2289,8 @@ animation effects	Off	Өшірулі
 	Opening the browser's print dialog…	Браузердің басып шығару терезесі ашылуда…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Браузерден басып шығару мүмкін болмады ({e}); оның орнына басып шығару үшін {name} жүктелді
 	Tools panel side	Құралдар панелінің жағы
+	Shrink tools panel	Құралдар панелін тарылту
+	Widen tools panel	Құралдар панелін кеңейту
 	Add comment	Түсініктеме қосу
 	Change tag properties	Тег қасиеттерін өзгерту
 # Accessibility structure tags.

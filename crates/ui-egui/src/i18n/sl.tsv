@@ -2306,6 +2306,8 @@ animation effects	Off	Izklopljeni
 	Opening the browser's print dialog…	Odpiranje pogovornega okna za tiskanje v brskalniku…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Tiskanje iz brskalnika ni mogoče ({e}); namesto tega je bila za tiskanje prenesena datoteka {name}
 	Tools panel side	Stran podokna z orodji
+	Shrink tools panel	Zoži podokno z orodji
+	Widen tools panel	Razširi podokno z orodji
 	Add comment	Dodaj komentar
 	Change tag properties	Spremeni lastnosti oznake
 # Accessibility structure tags.
