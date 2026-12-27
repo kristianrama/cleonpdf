@@ -47,7 +47,7 @@ fn compact_toggle(ui: &mut egui::Ui, t: &Tokens, panel: Rect, compact: bool, on_
     let size = vec2(14.0, 40.0);
     let x = if on_right { panel.left() + size.x / 2.0 + 1.0 } else { panel.right() - size.x / 2.0 - 1.0 };
     let rect = Rect::from_center_size(pos2(x, panel.center().y), size);
-    let label = if compact { tl!("Expand") } else { tl!("Collapse") };
+    let label = if compact { tl!("Widen tools panel") } else { tl!("Shrink tools panel") };
     let resp = ui.interact(rect, ui.id().with("tools-compact-toggle"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let fill = if resp.hovered() { t.selected } else { t.chrome };

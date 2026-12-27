@@ -2265,6 +2265,8 @@ animation effects	Off	Изключени
 	Opening the browser's print dialog…	Отваряне на диалога за печат на браузъра…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Не може да се печата от браузъра ({e}); вместо това за печат е изтеглен {name}
 	Tools panel side	Страна на панела с инструменти
+	Shrink tools panel	Свиване на панела с инструменти
+	Widen tools panel	Разширяване на панела с инструменти
 	Add comment	Добавяне на коментар
 	Change tag properties	Промяна на свойствата на етикета
 # Accessibility structure tags.

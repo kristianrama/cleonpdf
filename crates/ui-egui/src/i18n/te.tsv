@@ -2203,6 +2203,8 @@ animation effects	Off	ఆఫ్
 	Opening the browser's print dialog…	బ్రౌజర్ ముద్రణ డైలాగ్‌ను తెరుస్తోంది…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	బ్రౌజర్ నుండి ముద్రించలేకపోయింది ({e}); బదులుగా ముద్రించడానికి {name}ను డౌన్‌లోడ్ చేసింది
 	Tools panel side	టూల్స్ ప్యానెల్ వైపు
+	Shrink tools panel	టూల్స్ ప్యానెల్‌ను కుదించు
+	Widen tools panel	టూల్స్ ప్యానెల్‌ను విస్తరించు
 	Add comment	వ్యాఖ్యను జోడించు
 	Change tag properties	ట్యాగ్ లక్షణాలను మార్చు
 # Accessibility structure tags.

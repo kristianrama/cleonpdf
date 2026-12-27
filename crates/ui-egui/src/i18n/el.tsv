@@ -2299,6 +2299,8 @@ animation effects	Off	Ανενεργά
 	Opening the browser's print dialog…	Άνοιγμα του παραθύρου εκτύπωσης του προγράμματος περιήγησης…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Δεν ήταν δυνατή η εκτύπωση από το πρόγραμμα περιήγησης ({e}); έγινε λήψη του {name} για εκτύπωση
 	Tools panel side	Πλευρά πλαισίου εργαλείων
+	Shrink tools panel	Σμίκρυνση πλαισίου εργαλείων
+	Widen tools panel	Διεύρυνση πλαισίου εργαλείων
 	Add comment	Προσθήκη σχολίου
 	Change tag properties	Αλλαγή ιδιοτήτων ετικέτας
 # Accessibility structure tags.

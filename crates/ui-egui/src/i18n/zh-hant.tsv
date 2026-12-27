@@ -2165,6 +2165,8 @@ animation effects	Off	關
 	Opening the browser's print dialog…	正在開啟瀏覽器的列印對話框…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	無法從瀏覽器列印（{e}）；已改為下載 {name} 以供列印
 	Tools panel side	工具面板位置
+	Shrink tools panel	收窄工具面板
+	Widen tools panel	展開工具面板
 	Add comment	新增註解
 	Change tag properties	變更標籤屬性
 # Accessibility structure tags.

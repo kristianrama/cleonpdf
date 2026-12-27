@@ -2266,6 +2266,8 @@ animation effects	Off	关
 	Opening the browser's print dialog…	正在打开浏览器的打印对话框…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	无法从浏览器打印（{e}）；已改为下载 {name} 以便打印
 	Tools panel side	工具面板位置
+	Shrink tools panel	收窄工具面板
+	Widen tools panel	展开工具面板
 	Add comment	添加注释
 	Change tag properties	更改标签属性
 # Accessibility structure tags.

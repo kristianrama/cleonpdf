@@ -2376,6 +2376,8 @@ animation effects	Off	Vypnuto
 	Opening the browser's print dialog…	Otevírá se dialog tisku prohlížeče…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Z prohlížeče nelze tisknout ({e}); místo toho byl k tisku stažen soubor {name}
 	Tools panel side	Strana panelu nástrojů
+	Shrink tools panel	Zúžit panel nástrojů
+	Widen tools panel	Rozšířit panel nástrojů
 	Add comment	Přidat komentář
 	Change tag properties	Změnit vlastnosti značky
 # Accessibility structure tags.

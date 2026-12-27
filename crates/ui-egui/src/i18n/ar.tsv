@@ -2325,6 +2325,8 @@ animation effects	Off	معطّلة
 	Opening the browser's print dialog…	جارٍ فتح مربع حوار الطباعة في المتصفح…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	تعذّرت الطباعة من المتصفح ({e})؛ نُزّل {name} لطباعته بدلًا من ذلك
 	Tools panel side	جانب لوحة الأدوات
+	Shrink tools panel	تصغير لوحة الأدوات
+	Widen tools panel	توسيع لوحة الأدوات
 	Add comment	إضافة تعليق
 	Change tag properties	تغيير خصائص الوسم
 # Accessibility structure tags.

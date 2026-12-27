@@ -67,11 +67,11 @@ fn the_tools_panel_shrinks_to_its_icons_and_widens_back() {
     let mut h = harness(|_| {});
     h.get_by_label("View more");
     assert!(h.query_by_label("Close panel").is_none(), "no close button on the Tools panel");
-    let wide = h.get_by_label("Collapse").rect();
-    h.get_by_label("Collapse").click();
+    let wide = h.get_by_label("Shrink tools panel").rect();
+    h.get_by_label("Shrink tools panel").click();
     h.run_steps(4);
     assert!(h.state().tools_compact);
-    let narrow = h.get_by_label("Expand").rect();
+    let narrow = h.get_by_label("Widen tools panel").rect();
     assert!(narrow.center().x < 80.0 && wide.center().x > 200.0, "{narrow:?} {wide:?}");
     assert!(h.query_by_label("View more").is_none(), "icons only");
     let saved = h.state().persist();
@@ -82,11 +82,11 @@ fn the_tools_panel_shrinks_to_its_icons_and_widens_back() {
     for g in cleonpdf_engine::catalog::TOOL_GROUPS {
         assert!(h.query_all_by_label(g.label).count() >= 1, "tool {} missing from the icons", g.label);
     }
-    h.get_by_label("Expand").click();
+    h.get_by_label("Widen tools panel").click();
     h.run_steps(4);
     assert!(!h.state().tools_compact);
-    assert!((h.get_by_label("Collapse").rect().center().x - wide.center().x).abs() < 1.0, "back at the width it had");
-    h.get_by_label("Collapse").click();
+    assert!((h.get_by_label("Shrink tools panel").rect().center().x - wide.center().x).abs() < 1.0, "back at the width it had");
+    h.get_by_label("Shrink tools panel").click();
     h.run_steps(4);
     // Home lists Organize pages too; the rail's button comes first.
     h.query_all_by_label("Organize pages").next().unwrap().click();

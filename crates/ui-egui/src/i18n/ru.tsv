@@ -2215,6 +2215,8 @@ animation effects	Off	Выкл
 	Opening the browser's print dialog…	Открывается диалог печати браузера…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Не удалось напечатать из браузера ({e}); вместо этого для печати скачан файл {name}
 	Tools panel side	Сторона панели инструментов
+	Shrink tools panel	Свернуть панель инструментов
+	Widen tools panel	Развернуть панель инструментов
 	Add comment	Добавить комментарий
 	Change tag properties	Изменить свойства тега
 # Accessibility structure tags.

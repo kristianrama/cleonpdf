@@ -2303,6 +2303,8 @@ animation effects	Off	Aus
 	Opening the browser's print dialog…	Der Druckdialog des Browsers wird geöffnet…
 	Couldn't print from the browser ({e}); downloaded {name} to print instead	Drucken aus dem Browser nicht möglich ({e}); stattdessen wurde {name} zum Drucken heruntergeladen
 	Tools panel side	Seite des Werkzeugbereichs
+	Shrink tools panel	Werkzeugbereich verkleinern
+	Widen tools panel	Werkzeugbereich vergrößern
 	Add comment	Kommentar hinzufügen
 	Change tag properties	Tag-Eigenschaften ändern
 # Accessibility structure tags.
