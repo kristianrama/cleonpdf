@@ -2111,7 +2111,26 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
 }
 
 /// [`rewrite_block`] with the most unique characters one generated font may hold (tests lower it).
+///
+/// The rewrite runs on a copy that replaces the document only when it succeeds: a paragraph can
+/// add a font for one character and be refused at a later one, and the refused edit must leave
+/// the document as it was (PdfCraft a7666a992, #7275).
 pub(crate) fn rewrite_block_with_limit(
+    doc: &mut Document,
+    page: usize,
+    block: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+    max_glyphs: usize,
+) -> Result<LineEdit, EditError> {
+    let mut draft = doc.clone();
+    let edit = rewrite_block_in_place(&mut draft, page, block, text, style, max_glyphs)?;
+    *doc = draft;
+    Ok(edit)
+}
+
+/// [`rewrite_block_with_limit`] on `doc` itself, which a refusal may leave partly changed.
+fn rewrite_block_in_place(
     doc: &mut Document,
     page: usize,
     block: usize,
