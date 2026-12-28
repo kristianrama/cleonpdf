@@ -4371,3 +4371,36 @@ fn vertical_columns_follow_the_japanese_line_breaking_rules() {
 fn content_of_two_columns() -> &'static str {
     "BT /F1 20 Tf 1 0 0 1 400 700 Tm <000100020003> Tj 1 0 0 1 375 700 Tm <0004000500060007> Tj ET"
 }
+
+/// A paragraph rewrite refused after one of its characters has added a font leaves no trace of
+/// that font in the document (PdfCraft a7666a992, #7275).
+#[test]
+fn a_rewrite_refused_after_adding_a_font_leaves_the_document_as_it_was() {
+    if without_craft_fonts("a_rewrite_refused_after_adding_a_font_leaves_the_document_as_it_was") {
+        return;
+    }
+    let mut doc = styled_text_page("Helvetica");
+    let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let objects = doc.object_numbers();
+    // The ő needs a generated fallback font; the second line asks for the page's own Helvetica,
+    // which can't show its қ.
+    let draft = "St\u{151}ble\nte\u{49b}t";
+    let range = RangeStyle {
+        range: 8..13,
+        family: None,
+        resource: Some("F1".into()),
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    };
+    let style = BlockStyle { ranges: vec![range], ..Default::default() };
+    let refused = text::rewrite_block(&mut doc, 0, 0, Some(draft), &style);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("cannot show U+049B")), "{refused:?}");
+    assert_eq!(doc.object_numbers(), objects, "no added font is left behind");
+    assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before);
+    // The first word alone does add a font, so the refusal came after it.
+    text::rewrite_block(&mut doc, 0, 0, Some("St\u{151}ble\ntext"), &BlockStyle::default()).unwrap();
+    assert!(doc.object_numbers().len() > objects.len());
+}

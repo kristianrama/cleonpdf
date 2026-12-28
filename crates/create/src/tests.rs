@@ -263,6 +263,17 @@ fn a_tiny_png_claiming_huge_dimensions_is_refused_before_allocating() {
     }
 }
 
+/// A header that declares far more pixels than deflate can expand the file to is refused before
+/// anything is allocated for it, also below the 2 GiB ceiling (PdfCraft 8b33b3d7b): 68 bytes
+/// claiming 4 MB, and one claiming 1.6 GB, which used to be allocated and zeroed first.
+#[test]
+fn a_png_declaring_more_than_its_file_can_hold_is_refused() {
+    for (w, h) in [(1_000, 1_000), (20_000, 20_000)] {
+        let r = from_images(&[("claims.png".into(), png_claiming(w, h))]);
+        assert!(matches!(&r, Err(CreateError::Image(_, m)) if m.contains("too large")), "{w}x{h}: {:?}", r.map(|_| ()));
+    }
+}
+
 /// Likewise a PNG: the png crate's limits don't cover the frame buffer, which its header sizes
 /// (60000x60000 RGBA is 14.4 GB). Refused before anything is allocated, not after.
 #[test]

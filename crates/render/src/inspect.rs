@@ -1283,12 +1283,8 @@ impl<'a> Inspector<'a> {
         for &pid in &self.page_ids {
             let Ok(fonts) = self.doc.get_page_fonts(pid) else { continue };
             for (_, f) in fonts {
-                let base = f
-                    .get(b"BaseFont")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    .map(|n| String::from_utf8_lossy(n).into_owned())
-                    .unwrap_or_else(|| "(unnamed)".into());
+                // `/BaseFont` may be written by reference (PdfCraft #11319).
+                let base = self.name(f, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
                 let kind = self.name(f, b"Subtype").unwrap_or_default();
                 let encoding = match f.get(b"Encoding").map(|o| self.resolve(o)) {
                     Ok(Object::Name(n)) => Some(String::from_utf8_lossy(n).into_owned()),
@@ -2807,6 +2803,23 @@ test
 endstream endobj
 trailer << /Size 7 /Root 1 0 R >>
 %%EOF";
+
+    /// `/BaseFont` may be written by reference: the font is listed by the name it points at, and a
+    /// subset tag there is stripped as usual (PdfCraft 58f2f6239, #11319).
+    #[test]
+    fn a_font_naming_its_base_font_by_reference_is_listed_by_that_name() {
+        const INDIRECT: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >> endobj
+4 0 obj << /Type /Font /Subtype /TrueType /BaseFont 5 0 R >> endobj
+5 0 obj /ABCDEF+FormSans endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF";
+        let info = inspect(Arc::new(INDIRECT.to_vec()), None).expect("opens");
+        let f = font(&info.fonts, "FormSans");
+        assert!(f.subset && !f.embedded, "{f:?}");
+    }
 
     #[test]
     fn an_embedded_font_reports_no_substitution_at_all() {

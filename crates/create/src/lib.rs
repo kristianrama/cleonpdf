@@ -304,8 +304,36 @@ fn jpeg(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     Ok(Embedded { dict: d, data: bytes.to_vec(), filtered: true, smask: None, icc, px: (w, h), dpi })
 }
 
+/// The decoded size the PNG header at the start of `bytes` declares: width x height x channels x
+/// bit depth, in bytes, rounded up. `None` when the header is not a readable `IHDR`.
+fn png_declared_bytes(bytes: &[u8]) -> Option<u64> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let rest = bytes.strip_prefix(SIGNATURE)?;
+    let header = rest.get(8..8 + 13).filter(|_| rest.get(4..8) == Some(b"IHDR"))?;
+    let word = |at: usize| header.get(at..at + 4).and_then(|w| <[u8; 4]>::try_from(w).ok()).map(|w| u64::from(u32::from_be_bytes(w)));
+    let channels = match header.get(9)? {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    // Saturating: a product past u64 is as much too large as u64::MAX.
+    Some(word(0)?.saturating_mul(word(4)?).saturating_mul(channels).saturating_mul(u64::from(*header.get(8)?)).div_ceil(8))
+}
+
+/// Deflate cannot expand data more than about 1032 to 1, so a PNG whose header declares many times
+/// that many bytes more than the file holds cannot decode to them: it is refused before anything is
+/// allocated for it. Interlacing adds under 15%; the factor leaves room for it (PdfCraft
+/// 8b33b3d7b).
+const PNG_MAX_EXPANSION: u64 = 1200;
+
 fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     let bad = |m: String| CreateError::Image(name.into(), m);
+    let held = u64::try_from(bytes.len()).unwrap_or(u64::MAX).saturating_mul(PNG_MAX_EXPANSION).saturating_add(1 << 20);
+    if png_declared_bytes(bytes).is_some_and(|declared| declared > held) {
+        return Err(bad("image too large: its header declares far more pixels than the file holds".into()));
+    }
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().map_err(|e| bad(e.to_string()))?;

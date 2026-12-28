@@ -153,7 +153,24 @@ fn run(model: &rten::Model, input: NdTensorView<f32, 4>) -> Result<Tensor<f32>, 
 }
 
 fn load(path: &Path) -> Result<rten::Model, OcrError> {
-    rten::Model::load_file(path).map_err(|e| OcrError::Load(path.display().to_string(), e.to_string()))
+    load_within(path, MAX_MODEL_BYTES)
+}
+
+/// The largest model file [`load`] reads; the bundled models are far smaller (PdfCraft 3de3b2a67).
+const MAX_MODEL_BYTES: u64 = 512 << 20;
+
+/// Loads a model file of at most `max` bytes. It is read within the ceiling and loaded from
+/// memory: an ONNX file may name external data files, which `load_file` would read (and allocate
+/// for at their declared sizes) before any check. From memory, external data is refused.
+fn load_within(path: &Path, max: u64) -> Result<rten::Model, OcrError> {
+    use std::io::Read as _;
+    let fail = |m: String| OcrError::Load(path.display().to_string(), m);
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(max.saturating_add(1)).read_to_end(&mut bytes)).map_err(|e| fail(e.to_string()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max {
+        return Err(fail("the model file is too large".into()));
+    }
+    rten::Model::load(bytes).map_err(|e| fail(e.to_string()))
 }
 
 /// Finds lines of text, in any script.
@@ -493,6 +510,19 @@ fn tight(ink: &[bool], width: usize, from: usize, to: usize) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model file past the ceiling is refused before it is read whole or parsed, and one
+    /// within it loads (PdfCraft 3de3b2a67).
+    #[test]
+    fn a_model_file_past_the_ceiling_is_refused() {
+        let dir = std::env::temp_dir().join(format!("cleonpdf-ocr-ceiling-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.onnx");
+        std::fs::write(&path, vec![0u8; 65]).unwrap();
+        let r = load_within(&path, 64);
+        assert!(matches!(&r, Err(OcrError::Load(_, m)) if m.contains("too large")), "{:?}", r.err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn strip(width: usize, bars: &[(usize, usize, usize, usize)], paper: f32, ink: f32) -> Strip {
         let mut grey = vec![paper; width * HEIGHT];
