@@ -1,6 +1,6 @@
 # CleonPDF roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-27 · **Change:** minor (0.5.5 prepared: moved and renamed files reopen where they were left, every protected file asks for its password, large files save fast without blocking and are held in memory once; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-28 · **Change:** minor (0.5.6 prepared: fixes only, a redaction leak, crash and memory paths, a refused edit that left fonts behind, font names in Document Properties; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Forward-looking: the milestones, the current focus and what comes next. The parity numbers behind
 it are in [target-app-parity.md](target-app-parity.md), the ranked work list in [gaps.md](gaps.md),
@@ -40,9 +40,11 @@ In order. Each item names its entry in [gaps.md](gaps.md).
 
 **The owner's plan of 2026-12-21 is done:** 0.4.5 and 0.5.0 are released; the scope of 0.5.0
 was OCR in the major languages (gap 7: accents, Cyrillic, CJK, Greek, deskew and rotation).
-0.5.1 is released (every document reopens where it was left), and **0.5.5 is prepared**: moved and
-renamed files reopen where they were left, every protected file asks for its password, and large
-files save fast, in the background, and are held in memory once while edited (gap 13). Recognize
+0.5.1 and 0.5.5 are released (documents reopen where they were left, also when moved or renamed;
+every protected file asks for its password; large files save fast, in the background, and are held
+in memory once while edited, gap 13), and **0.5.6 is prepared**: fixes only (PdfCraft ports of
+2026-12-28: a redaction leak, crash and memory paths in scripts, images, OCR models and XFA data, a
+refused paragraph edit that left fonts behind). Recognize
 Text has still not been tried on real scans. Left from 0.4, in gap 3: tate-chu-yoko, hanging punctuation, formatting
 part of an Arabic paragraph, Hebrew and Arabic in one paragraph, formatting in vertical text; in
 gap 5, the web's Chinese face (it waits on the owner's reading of the face's licence and a sans Hans
