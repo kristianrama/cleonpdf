@@ -852,6 +852,34 @@ fn fonts_tab_lists_fonts_and_embedding() {
     h.get_by_label_contains("Not embedded");
 }
 
+/// A font named by reference is listed by that name, and a subset tag alone doesn't make it
+/// embedded (PdfCraft 58f2f6239, #11319).
+#[test]
+fn fonts_tab_follows_an_indirect_base_font_and_a_subset_name_is_not_embedding() {
+    use egui_kittest::kittest::Queryable;
+    const SUBSET_NAME: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >> endobj
+4 0 obj << /Type /Font /Subtype /TrueType /BaseFont 5 0 R >> endobj
+5 0 obj /ABCDEF+FormSans endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF";
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = CleonPdfApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("subset.pdf", None, SUBSET_NAME.to_vec()).expect("opens");
+        app.set_option("left", "closed").unwrap();
+        app
+    });
+    h.run_steps(8);
+    h.state_mut().set_option("dialog", "fonts").unwrap();
+    h.run_steps(4);
+    h.get_by_label("FormSans");
+    h.get_by_label_contains("Not embedded");
+    assert!(h.query_all_by_label_contains("Embedded subset").next().is_none(), "a subset name alone doesn't make it embedded");
+}
+
 #[test]
 fn the_hand_tool_pans_by_dragging() {
     let mut h = harness(&[("layout", "continuous"), ("zoom", "150"), ("quick", "hand")]);

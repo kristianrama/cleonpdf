@@ -314,7 +314,8 @@ fn dialogs(app: &mut CleonPdfApp, ctx: &egui::Context) {
                                 if let Some(e) = &f.encoding {
                                     detail.push_str(&format!(" · {e}"));
                                 }
-                                detail.push_str(if f.subset {
+                                // A subset tag in the name alone doesn't make a font embedded.
+                                detail.push_str(if f.subset && f.embedded {
                                     " · Embedded subset"
                                 } else if f.embedded {
                                     " · Embedded"
