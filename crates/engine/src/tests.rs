@@ -3603,7 +3603,9 @@ fn guard_turns_a_panic_into_an_error() {
 
 #[test]
 fn measurement_edits_are_transactional_and_honour_annotation_permissions() {
-    let mut session = Session::default();
+    // A fixed clock: the redo below rewrites /ModDate, and on the wall clock it would differ from
+    // `before` whenever a second ticked between the edit and the redo (seen on CI's Mac).
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
     let id = session.open("plan.pdf", None, Arc::new(fixture(1)), None).unwrap();
     let m = measure::NewMeasurement {
         page: 0,
