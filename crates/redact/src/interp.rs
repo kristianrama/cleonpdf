@@ -77,6 +77,9 @@ pub(crate) struct Output {
     /// A `q` went past [`MAX_GS_STACK`] (PdfCraft #10335): what the content draws after it can't
     /// be followed. Apply refuses the page; verification and sanitizing count it once.
     pub too_deep: bool,
+    /// Apply mode met a path under a mark that other content left open before its paint
+    /// (PdfCraft d25b3b284): the paint after it can't be followed, so the page is refused.
+    pub open_path: bool,
     pub tag_changes: Vec<(ObjRef, ObjRef, HashSet<i64>, HashSet<i64>)>,
 }
 
@@ -442,6 +445,10 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
     let mut path: Vec<Op> = Vec::new();
     let mut path_box: Option<[f64; 4]> = None;
     let mut clip = false;
+    // Colour operators met while a path is open: renderers take them as the colour of the paint
+    // that ends it, so they don't end the path (PdfCraft d25b3b284). They are written before
+    // whatever is kept of the path, where they mean the same and outlast a removed paint.
+    let mut colours: Vec<Op> = Vec::new();
     let mut forced_change = false;
     // Text clipping accumulates over every show in a BT/ET object, even across stream pieces.
     // Removing its last clipping glyph must not expose the artwork it masked (PdfCraft #3123).
@@ -506,9 +513,11 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                 let hit = scope.mode == Mode::Apply && o != b"n" && bbox.is_some_and(|b| scope.hits(b));
                 if !hit {
                     ops.extend(body);
+                    ops.append(&mut colours);
                     ops.push(op);
                     continue;
                 }
+                ops.append(&mut colours);
                 let b = bbox.unwrap_or_default();
                 changed = true;
                 if scope.covered(b) {
@@ -544,9 +553,18 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
                 }
                 continue;
             }
+            if !path.is_empty() && matches!(o, b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" | b"cs" | b"CS" | b"sc" | b"SC" | b"scn" | b"SCN") {
+                colours.push(op);
+                continue;
+            }
             if !path.is_empty() {
-                // A path not ended by a painting operator: pass it through.
+                // A path not ended by a painting operator: pass it through, unless it lies under
+                // a mark, whose paint after it would then draw what the mark covers.
+                if scope.mode == Mode::Apply && path_box.is_some_and(|b| scope.hits(b)) {
+                    out.open_path = true;
+                }
                 ops.append(&mut path);
+                ops.append(&mut colours);
                 path_box = None;
                 clip = false;
             }
@@ -734,6 +752,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         if !path.is_empty() {
             ops.append(&mut path);
         }
+        ops.append(&mut colours);
         out.streams.push(changed.then(|| serialize_ops(&ops)));
     }
     out
@@ -928,6 +947,7 @@ fn xobject(
             out.vertical |= inner.vertical;
             out.dropped_codes |= inner.dropped_codes;
             out.too_deep |= inner.too_deep;
+            out.open_path |= inner.open_path;
             out.doomed.extend_from_slice(&inner.doomed);
             out.tag_changes.extend(inner.tag_changes);
             if scope.mode == Mode::Verify {

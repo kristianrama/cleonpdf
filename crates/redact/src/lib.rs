@@ -54,6 +54,12 @@ pub enum RedactError {
     /// (4096 saved states), so what it draws after that can't be followed (PdfCraft #10335).
     #[error("page {0} saves the graphics state more than 4096 levels deep, so what it draws can't be followed; nothing was changed")]
     GraphicsStateTooDeep(usize),
+    /// A path under a mark is left open by other content before its paint, so what the paint
+    /// draws can't be followed (painting inside a path is not valid content; PdfCraft d25b3b284).
+    #[error(
+        "page {0} has a path under a redaction mark that other content leaves open before it is painted, so it can't be redacted safely; nothing was changed"
+    )]
+    OpenPath(usize),
     /// An annotation's position cannot be judged. Keeping it could leave its text or appearance
     /// in a supposedly redacted file, so the caller must repair or remove it before applying.
     #[error(
@@ -521,6 +527,9 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
         }
         if out.too_deep {
             return Err(RedactError::GraphicsStateTooDeep(pi + 1));
+        }
+        if out.open_path {
+            return Err(RedactError::OpenPath(pi + 1));
         }
         doomed_xobjects.extend_from_slice(&out.doomed);
         let mut new_list = list.clone();

@@ -1494,3 +1494,38 @@ fn bookmarks_that_stay_lose_their_scripts_but_keep_their_jumps() {
 mod annotation_geometry;
 mod generations;
 mod image_xmp;
+
+/// A colour operator between a path's construction and its paint is read by renderers as the
+/// colour the paint uses. It must not end the path early: the path stayed in the stream, under
+/// the mark, and the paint after it filled it (PdfCraft d25b3b284).
+#[test]
+fn a_colour_operator_inside_a_path_does_not_keep_the_path() {
+    for colour in ["1 0 0 rg", "0 g", "0 0 0 1 k", "/DeviceRGB cs 1 0 0 sc", "0 0 1 RG", "/P1 scn"] {
+        let content_text = format!("100 100 m 160 100 l 160 120 l 100 120 l h {colour} f");
+        let mut doc = one_page(content_text.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[90.0, 95.0, 170.0, 125.0]], "");
+        let r = apply(&mut doc, None).unwrap();
+        assert_eq!(r.paths_removed, 1, "{colour}");
+        let c = content(&doc, 0);
+        assert!(!c.contains("160 100 l") && !c.contains("160 120 l"), "{colour}: {c}");
+    }
+    // Outside a mark the path and its colour are kept as they were.
+    let mut doc = one_page(b"100 100 m 160 100 l 160 120 l 100 120 l h 1 0 0 rg f", "", vec![]);
+    mark(&mut doc, 0, &[[200.0, 200.0, 250.0, 250.0]], "");
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("160 120 l") && c.contains("rg"), "{c}");
+}
+
+/// Painting inside a path is not valid content; when the open path sits under a mark, the page
+/// is refused instead of the path being written out (PdfCraft d25b3b284).
+#[test]
+fn a_path_left_open_under_a_mark_by_other_content_refuses_the_page() {
+    let mut doc = one_page(b"100 100 m 160 100 l 160 120 l 100 120 l h BT ET f", "", vec![]);
+    mark(&mut doc, 0, &[[90.0, 95.0, 170.0, 125.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap_err(), RedactError::OpenPath(1));
+    // Away from the marks the open path is passed through as before.
+    let mut doc = one_page(b"100 100 m 160 100 l 160 120 l 100 120 l h BT ET f", "", vec![]);
+    mark(&mut doc, 0, &[[200.0, 200.0, 250.0, 250.0]], "");
+    apply(&mut doc, None).expect("not under a mark");
+}
