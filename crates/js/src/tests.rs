@@ -105,6 +105,24 @@ fn printd_escapes_multibyte_chars() {
     assert_eq!(o.value, "2024 é|€ 2024|y 2024");
 }
 
+/// A script can override a Date's methods: a month that isn't a whole number from 0 to 11 is an
+/// invalid date, not an overflowing `+ 1` (PdfCraft dd1d9e510, #8708).
+#[test]
+fn printd_rejects_invalid_months_without_panicking() {
+    let o = go(
+        "var d = new Date(2024,11,1); var errors = 0;
+         for (var m of [Number.MAX_VALUE, Infinity, -1, 1.5, 12]) {
+             d.getMonth = function(){return m};
+             try { util.printd('mm', d); } catch(e) { if (String(e).includes('invalid date')) errors++; }
+         }
+         delete d.getMonth;
+         event.value = errors + '|' + util.printd('mm', d);",
+        &Event::field("Calculate", "total", ""),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.value, "5|12");
+}
+
 fn assert_printf_error(script: &str, message: &str) {
     let o = go(script, &Event::doc("Open"));
     assert!(o.error.as_deref().is_some_and(|e| e.starts_with(message)), "{script}: {:?}", o.error);
