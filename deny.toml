@@ -44,6 +44,13 @@ ignore = [
     # private-key operations use aws-lc-rs on native targets and are refused in the browser
     # (ADR-0009). Revisit when a fixed `rsa` ships.
     { id = "RUSTSEC-2023-0071", reason = "rsa is used for verification only (ADR-0009)" },
+    # zbus stops reading a connection at a header field it doesn't know (denial of service, fixed
+    # only in zbus >= 6.9.0). No accesskit_unix release (up to 0.24.2, which egui's accesskit_winit
+    # needs) accepts zbus 6, so the tree cannot leave zbus 5 yet. CleonPDF is only a session-bus
+    # client: a process of the same user can stop its portal theme watcher and its AT-SPI
+    # accessibility link, with no crash and no effect on documents. Revisit when accesskit_unix
+    # moves to zbus 6, then move cleonpdf-platform to zbus 6 in the same change.
+    { id = "RUSTSEC-2026-0724", reason = "no zbus 6 path through accesskit_unix; session-bus client only" },
     # Unmaintained-crate notices (no vulnerability) are reported only for crates the workspace
     # depends on directly (cargo-deny's default `unmaintained = "workspace"`), so transitive ones
     # need no entry here. Still in the tree, for whoever widens that scope: proc-macro-error
