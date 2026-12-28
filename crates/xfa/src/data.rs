@@ -1387,8 +1387,26 @@ fn put_stream(doc: &mut Document, old: Option<&Object>, reuse: Option<ObjRef>, b
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
 fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>) -> Option<String> {
+    merge_all_within(text, within, ops, warnings, MAX_MERGE_WORK)
+}
+
+/// Bytes of packet all the merges of one [`merge_all`] may read in all: each op parses and copies
+/// the whole packet, so many ops over a large one cost their number times its size (PdfCraft
+/// 29b205b46).
+const MAX_MERGE_WORK: usize = 1 << 30;
+
+fn merge_all_within(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, mut work: usize) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
+        let size = current.as_deref().unwrap_or(text).len();
+        match work.checked_sub(size) {
+            Some(left) => work = left,
+            None => {
+                // What merged so far stays, as for a merge that fails; the rest is not tried.
+                warnings.push("Some XFA data changes were not written: the datasets are too large for this many edits".into());
+                break;
+            }
+        }
         match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
             Merged::Changed(t) => current = Some(t),
             Merged::Unchanged => {}
@@ -1533,4 +1551,26 @@ pub fn is_on(text: &str, on: &str) -> bool {
         return true;
     }
     !matches!(t.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no") && on.trim().is_empty()
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    /// Each op reads the whole packet, so the ops of one call are bounded by the bytes they read in
+    /// all: past it the earlier ones stay applied and a warning says the rest were not written
+    /// (PdfCraft 29b205b46).
+    #[test]
+    fn many_ops_over_a_packet_stop_at_the_work_budget() {
+        let text = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><a>1</a><b>2</b><c>3</c></xfa:data></xfa:datasets>";
+        let paths: Vec<DataPath> = ["a", "b", "c"].iter().map(|n| vec![((*n).to_string(), 0)]).collect();
+        let ops: Vec<Op> = paths.iter().map(Op::Remove).collect();
+        let mut warnings = Vec::new();
+        let all = merge_all_within(text, Within::Packet, &ops, &mut warnings, 10 * text.len());
+        assert!(all.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && !t.contains("<c>")), "{warnings:?}");
+        let mut warnings = Vec::new();
+        let some = merge_all_within(text, Within::Packet, &ops, &mut warnings, 2 * text.len());
+        assert!(some.is_some_and(|t| !t.contains("<a>") && t.contains("<c>")), "stopped before the last op");
+        assert!(warnings.iter().any(|w| w.contains("too large for this many edits")), "{warnings:?}");
+    }
 }
