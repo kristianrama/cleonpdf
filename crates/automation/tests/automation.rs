@@ -6241,3 +6241,28 @@ fn sign_document_asks_a_timestamp_server_only_when_given_one() {
     assert!(matches!(r, Err(ToolError::Failed(_))), "{r:?}");
     assert!(!dir.join("bad.pdf").exists());
 }
+
+/// Create PDF from an Office document: a Word file the tools exported comes back as a PDF with
+/// its text, through LibreOffice when it is installed (skipped otherwise); a file that isn't an
+/// Office document is refused with what `office` takes, before anything runs.
+#[test]
+fn creating_a_pdf_from_an_office_document() {
+    let dir = workdir("from-office");
+    let mut a = auto(&dir);
+    std::fs::write(dir.join("notes.docx"), b"just text, renamed").unwrap();
+    let err = a.call("doc_create", &json!({ "from": "office", "path": "notes.docx" })).unwrap_err().to_string();
+    assert!(err.contains("not an Office document") && err.contains(".pptx"), "{err}");
+    if cleonpdf_engine::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "a.docx" }));
+    let made = ok(&mut a, "doc_create", json!({ "from": "office", "path": "a.docx" }));
+    assert_eq!(made["name"], "a.pdf");
+    let id = made["doc"].as_u64().unwrap();
+    let text = ok(&mut a, "text_extract", json!({ "doc": id }));
+    let all = text.to_string();
+    assert!(all.contains("Page 1") && all.contains("Page 3"), "{all}");
+}

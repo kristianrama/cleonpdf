@@ -6889,11 +6889,11 @@ title = "Create PDF from Office documents (LibreOffice sidecar)"
 area = "J"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["create.file"]
+tools = ["doc_create"]
+evidence = ["crates/create/src/office.rs::libreoffice_converts_a_word_document_without_fetching_its_links", "crates/create/src/office.rs::the_pdf_written_by_the_converter_is_returned_and_its_folder_removed", "crates/create/src/office.rs::a_converter_that_hangs_is_stopped", "crates/engine/src/tests.rs::office_documents_convert_through_the_office_converter_and_its_pdf_is_checked", "crates/engine/src/tests.rs::a_word_export_converts_back_to_pdf_through_libreoffice", "crates/automation/tests/automation.rs::creating_a_pdf_from_an_office_document", "crates/ui-egui/tests/create.rs::opening_an_office_document_converts_it_to_a_new_pdf"]
+notes = "File ▸ Open, Create ▸ From file and doc_create from=office (also doc_combine, doc_create_multiple and doc_batch convert) take .docx .doc .odt .rtf .xlsx .xls .ods .pptx .ppt .odp, converted by LibreOffice when it is installed (found in the standard places and on PATH, or CLEONPDF_SOFFICE), in a private folder with a fresh profile: macros off, untrusted links blocked, a 3-minute limit, the output checked as untrusted input. Missing: LibreOffice is not bundled; the web version can't convert; the app's Combine and Create Multiple dialogs don't list Office files yet (they convert on the frame thread); no Acrobat-like conversion settings (page size, bookmarks from headings, tagged PDF); macro-enabled formats are refused; the real-LibreOffice tests skip where it isn't installed (CI's runners don't install it)."
 
 [[feature]]
 id = "create.create-multiple"

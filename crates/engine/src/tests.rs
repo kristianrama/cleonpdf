@@ -789,6 +789,69 @@ fn mixed_files_convert_and_combine_in_order() {
     assert_eq!(outline_titles(&s.get(id).unwrap().info.outline), ["notes→1", "a→2", "scan→3"]);
 }
 
+/// A stand-in for LibreOffice: a shell script run as `soffice`, writing `pdf` (or whatever
+/// `body` says) into the folder after `--outdir`.
+#[cfg(unix)]
+fn fake_soffice(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join("soffice");
+    let script =
+        format!("#!/bin/sh\nprev=\"\"; for a in \"$@\"; do if [ \"$prev\" = \"--outdir\" ]; then out=\"$a\"; fi; prev=\"$a\"; done\n{body}\n");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn office_documents_convert_through_the_office_converter_and_its_pdf_is_checked() {
+    let dir = tempfile_dir("office-convert");
+    std::fs::write(dir.join("made.pdf"), fixture(2)).unwrap();
+    let copy = fake_soffice(&dir, &format!("cp '{}' \"$out/source.pdf\"", dir.join("made.pdf").display()));
+    let s = Session::new().with_office_converter(&copy);
+    let (kind, pdf) = s.convert_to_pdf("Budget.xlsx", &Arc::new(b"PK\x03\x04 package".to_vec())).unwrap();
+    assert_eq!(kind, SourceKind::Office);
+    assert_eq!(*pdf, fixture(2));
+    // Combine takes it like any other file.
+    assert!(!Arc::ptr_eq(&s.as_pdf("Budget.xlsx", &Arc::new(b"PK\x03\x04 package".to_vec())).unwrap(), &pdf));
+    // What the converter writes is read like any input: a PDF header on junk is refused.
+    let junk = fake_soffice(&dir, "printf '%%PDF-1.7 and nothing else' > \"$out/source.pdf\"");
+    let s = Session::new().with_office_converter(&junk);
+    assert!(s.convert_to_pdf("Budget.xlsx", &Arc::new(b"PK\x03\x04".to_vec())).is_err());
+    // A renamed text file is not sent to the converter at all.
+    let e = Session::new().with_office_converter(&copy).convert_to_pdf("notes.docx", &Arc::new(b"plain".to_vec())).unwrap_err();
+    assert!(e.to_string().contains("can't be converted"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fresh folder for one test.
+#[cfg(unix)]
+fn tempfile_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("cleonpdf-engine-{tag}-{}-{nanos:x}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// With LibreOffice installed (skipped otherwise): a Word file CleonPDF exported comes back as a
+/// PDF with the same text.
+#[test]
+fn a_word_export_converts_back_to_pdf_through_libreoffice() {
+    if cleonpdf_create::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let mut s = Session::new();
+    let text = s.create_from_text("t", "Round trip through Word").unwrap();
+    let id = s.open("t.pdf", None, text, None).unwrap();
+    let docx = s.get(id).unwrap().export_office(compare::OfficeFormat::Docx);
+    let (kind, pdf) = s.convert_to_pdf("Round trip.docx", &Arc::new(docx)).unwrap();
+    assert_eq!(kind, SourceKind::Office);
+    let back = s.open_new("Round trip.pdf", pdf).unwrap();
+    assert_eq!(page_texts(&s, back), ["Round trip through Word"]);
+}
+
 #[test]
 fn utf16_and_code_page_text_files_convert_to_their_text() {
     let mut s = Session::new();

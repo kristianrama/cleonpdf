@@ -1985,6 +1985,7 @@
 	Go to page {p}	转到第 {p} 页
 	Images and text	图像和文本
 	Images and text (converted to PDF)	图像和文本（转换为 PDF）
+	Office documents (converted with LibreOffice)	Office 文档（用 LibreOffice 转换）
 	Import {name}	导入 {name}
 	Insert pages from {name}	从 {name} 插入页面
 	Insert pages from {name} — 1 field renamed	从 {name} 插入页面 — 已重命名 1 个字段

@@ -22,4 +22,14 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
   (comment summaries, compare reports): such characters are written as `[U+XXXX]` and the first
   line says so (`ESCAPED_NOTE`).
 
-Every function returns a `cleonpdf_cos::Document`; the caller writes it.
+- `from_office(name, bytes)`: a Word, Excel, PowerPoint, OpenDocument or RTF file (`OFFICE`:
+  .docx .doc .odt .rtf .xlsx .xls .ods .pptx .ppt .odp; macro-enabled formats are refused) as
+  PDF bytes, converted by LibreOffice run as an external program when it is installed
+  (`find_libreoffice`: `CLEONPDF_SOFFICE`, the standard install places, then the `PATH`). Each
+  conversion gets a fresh folder only the user can open, with a fresh LibreOffice profile
+  (macros off, untrusted links blocked, no update check), a 3-minute limit, and is removed
+  afterwards. The PDF it writes is read within 512 MiB and must start with `%PDF-`; the engine
+  then opens it like any other input. Not on the web. `is_office` needs the name and the bytes
+  to agree (a ZIP package, an OLE file or RTF).
+
+Every function except `from_office` returns a `cleonpdf_cos::Document`; the caller writes it.

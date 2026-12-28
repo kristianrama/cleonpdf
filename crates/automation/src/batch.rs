@@ -61,7 +61,8 @@ impl<'a> Recipe<'a> {
 
     fn accepts(&self, path: &Path) -> bool {
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-        extension == "pdf" || (self.steps.contains(&"convert") && cleonpdf_engine::CONVERTIBLE.contains(&extension.as_str()))
+        extension == "pdf"
+            || (self.steps.contains(&"convert") && cleonpdf_engine::CONVERTIBLE.iter().chain(&cleonpdf_engine::OFFICE).any(|e| *e == extension))
     }
 
     fn process(&self, path: &Path) -> Result<(Arc<Vec<u8>>, Vec<Value>)> {
