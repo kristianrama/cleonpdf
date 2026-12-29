@@ -5867,6 +5867,7 @@ fn report_page() -> (Vec<u8>, Vec<String>) {
 /// points of where the PDF drew it, with the same line breaks.
 #[test]
 fn word_export_keeps_where_the_text_is() {
+    let _serial = serial_spawns();
     if cleonpdf_create::find_libreoffice().is_none() {
         assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
         eprintln!("skipped: LibreOffice is not installed");
