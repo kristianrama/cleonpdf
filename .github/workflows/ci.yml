@@ -211,10 +211,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui
           echo "CLEONPDF_REQUIRE_LIBREOFFICE=1" >> "$GITHUB_ENV"
-      - name: Conversion tests
+      - name: Conversion tests (Office to PDF, and Word export layout through LibreOffice)
         run: |
           cargo test -p cleonpdf-create --lib office
-          cargo test -p cleonpdf-engine --lib -- libreoffice office_documents
+          cargo test -p cleonpdf-engine --lib -- libreoffice office_documents word_export_keeps_where_the_text_is
           cargo test -p cleonpdf-automation --test automation -- creating_a_pdf_from_an_office_document
 
   interop-macos:
