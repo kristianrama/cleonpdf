@@ -52,7 +52,9 @@ face in craft-fonts).
 
 **0.6.0 (the owner's scope, 2026-12-29): convert and share, gap 8.** (1) Create PDF from Office
 documents, through LibreOffice when it is installed: done (`create.from-office`). (2) A Word export
-that keeps layout (#773): in progress. The longer-term order is:
+that keeps layout (#773): paragraph layout done (margins, spacing, line pitch, alignment, fonts;
+measured through LibreOffice); vector rules, justified text and multi-column pages left. The
+longer-term order is:
 
 1. **Convert and share:** Create PDF from Office and a Word export that keeps layout (gap 8, #773).
    Encrypted output that Acrobat opens shipped with #836 (#774).

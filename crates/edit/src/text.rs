@@ -2005,8 +2005,13 @@ pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), 
 /// (Export to Word, HTML and RTF). Read-only: indexes into this list are not
 /// [`text_blocks`] indexes, so they can't be passed to [`replace_block`] or [`rewrite_block`].
 pub fn reading_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, EditError> {
+    reading_blocks_with_lines(doc, page).map(|(blocks, _)| blocks)
+}
+
+/// [`reading_blocks`] and the lines their `lines` and `rows` index (export uses the rows' boxes).
+pub fn reading_blocks_with_lines(doc: &Document, page: usize) -> Result<(Vec<TextBlock>, Vec<TextLine>), EditError> {
     let lines = reading_lines(doc, page)?;
-    Ok(regions::group_reading_blocks(&lines))
+    Ok((regions::group_reading_blocks(&lines), lines))
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.
