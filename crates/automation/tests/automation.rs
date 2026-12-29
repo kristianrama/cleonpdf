@@ -593,7 +593,7 @@ fn combine_takes_images_and_text_files() {
     std::fs::write(dir.join("scan.png"), png).unwrap();
     std::fs::write(dir.join("notes.txt"), "Some notes").unwrap();
     std::fs::write(dir.join("broken.png"), b"\x89PNG\r\n\x1a\nbroken").unwrap();
-    std::fs::write(dir.join("report.docx"), b"PK\x03\x04").unwrap();
+    std::fs::write(dir.join("report.pages"), b"PK\x03\x04").unwrap();
     let mut a = auto(&dir);
     let combined = ok(&mut a, "doc_combine", json!({ "paths": ["a.pdf", "scan.png", "notes.txt"], "pages": [null, null, "1"], "open": true }));
     let doc = combined["document"]["doc"].as_u64().unwrap();
@@ -603,7 +603,7 @@ fn combine_takes_images_and_text_files() {
     let titles: Vec<&str> = marks.as_array().unwrap().iter().map(|b| b["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["a", "scan", "notes"]);
     // A file that can't be made into a PDF stops the combine, and says which.
-    for bad in ["broken.png", "report.docx"] {
+    for bad in ["broken.png", "report.pages"] {
         let refused = a.call("doc_combine", &json!({ "paths": ["a.pdf", bad] }));
         assert!(matches!(&refused, Err(ToolError::Failed(e)) if e.contains(bad)), "{bad}: {refused:?}");
     }
@@ -2931,7 +2931,7 @@ fn creating_from_multiple_files_through_tools() {
     }
     std::fs::write(dir.join("scan.png"), png).unwrap();
     std::fs::write(dir.join("notes.txt"), "hello").unwrap();
-    std::fs::write(dir.join("report.docx"), b"PK\x03\x04").unwrap();
+    std::fs::write(dir.join("report.pages"), b"PK\x03\x04").unwrap();
     let mut a = auto(&dir);
 
     // Combine: every file converted, in the order given, with a bookmark per file.
@@ -2951,8 +2951,8 @@ fn creating_from_multiple_files_through_tools() {
     assert_eq!(titles, ["notes", "a", "scan"]);
     assert!(dir.join("all.pdf").is_file());
     // A file that can't be converted fails the whole combine, naming it.
-    let err = a.call("doc_create_multiple", &json!({ "paths": ["a.pdf", "report.docx"] })).unwrap_err();
-    assert!(matches!(&err, ToolError::Failed(m) if m.contains("report.docx") && m.contains("can't be converted")), "{err}");
+    let err = a.call("doc_create_multiple", &json!({ "paths": ["a.pdf", "report.pages"] })).unwrap_err();
+    assert!(matches!(&err, ToolError::Failed(m) if m.contains("report.pages") && m.contains("can't be converted")), "{err}");
     assert!(matches!(a.call("doc_create_multiple", &json!({ "paths": [] })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("doc_create_multiple", &json!({ "paths": ["a.pdf"], "mode": "zip" })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("doc_create_multiple", &json!({ "paths": ["a.pdf"], "mode": "separate" })), Err(ToolError::InvalidArgs(_))));
@@ -2961,7 +2961,7 @@ fn creating_from_multiple_files_through_tools() {
     // existing file is never overwritten.
     std::fs::create_dir_all(dir.join("out")).unwrap();
     std::fs::write(dir.join("out/notes.pdf"), b"mine").unwrap();
-    let args = json!({ "paths": ["notes.txt", "report.docx", "a.pdf", "scan.png", "missing.txt"], "mode": "separate", "out_dir": "out" });
+    let args = json!({ "paths": ["notes.txt", "report.pages", "a.pdf", "scan.png", "missing.txt"], "mode": "separate", "out_dir": "out" });
     let made = ok(&mut a, "doc_create_multiple", args);
     let files = made["files"].as_array().unwrap();
     assert!(files[0]["output"].as_str().unwrap().ends_with("notes (2).pdf"), "{files:?}");
@@ -6240,4 +6240,29 @@ fn sign_document_asks_a_timestamp_server_only_when_given_one() {
     let r = a.call("sign_document", &args(json!({ "timestamp_url": format!("http://127.0.0.1:{closed}/") }), "bad.pdf"));
     assert!(matches!(r, Err(ToolError::Failed(_))), "{r:?}");
     assert!(!dir.join("bad.pdf").exists());
+}
+
+/// Create PDF from an Office document: a Word file the tools exported comes back as a PDF with
+/// its text, through LibreOffice when it is installed (skipped otherwise); a file that isn't an
+/// Office document is refused with what `office` takes, before anything runs.
+#[test]
+fn creating_a_pdf_from_an_office_document() {
+    let dir = workdir("from-office");
+    let mut a = auto(&dir);
+    std::fs::write(dir.join("notes.docx"), b"just text, renamed").unwrap();
+    let err = a.call("doc_create", &json!({ "from": "office", "path": "notes.docx" })).unwrap_err().to_string();
+    assert!(err.contains("not an Office document") && err.contains(".pptx"), "{err}");
+    if cleonpdf_engine::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "a.docx" }));
+    let made = ok(&mut a, "doc_create", json!({ "from": "office", "path": "a.docx" }));
+    assert_eq!(made["name"], "a.pdf");
+    let id = made["doc"].as_u64().unwrap();
+    let text = ok(&mut a, "text_extract", json!({ "doc": id }));
+    let all = text.to_string();
+    assert!(all.contains("Page 1") && all.contains("Page 3"), "{all}");
 }

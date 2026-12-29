@@ -467,6 +467,7 @@ mod tests {
             std::os::unix::fs::symlink("/dev/zero", dir.join("zero.pdf")).unwrap();
             assert_eq!(read(&dir.join("zero.pdf")), Err(E::NotAFile));
             let fifo = dir.join("pipe.pdf");
+            let _serial = crate::tests::serial_spawns();
             if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
                 assert_eq!(read(&fifo), Err(E::NotAFile));
             }

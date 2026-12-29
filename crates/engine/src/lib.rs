@@ -49,7 +49,7 @@ pub use cleonpdf_organize::LabelStyle;
 pub use cleonpdf_organize::view::{InitialView, Layout as InitialLayout, Magnification, Navigation};
 
 pub use cleonpdf_cos::Algorithm;
-pub use cleonpdf_create::{CONVERTIBLE, CreateError, ImageResolution, SourceKind, decode_text, source_kind};
+pub use cleonpdf_create::{CONVERTIBLE, CreateError, ImageResolution, OFFICE, SourceKind, decode_text, find_libreoffice, is_office, source_kind};
 pub use cleonpdf_edit::{
     Added, AddedImage, AddedText, Align as TextAlign, Background, Content as AddedContent, Family as FontFamily, HeaderFooter, MarkKind, Watermark,
 };
@@ -2960,6 +2960,9 @@ pub struct Session {
     next_id: u64,
     /// Seconds since the Unix epoch, injected so saves are deterministic in tests.
     clock: Option<fn() -> i64>,
+    /// The LibreOffice program that converts Office documents; `None`: the one
+    /// [`cleonpdf_create::find_libreoffice`] finds.
+    office: Option<std::path::PathBuf>,
     /// Certificates trusted for signing (Acrobat: Trusted Certificates).
     trust: Arc<TrustStore>,
     /// Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript, inverted (on by default).
@@ -3262,6 +3265,24 @@ impl Session {
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.clock = Some(clock);
         self
+    }
+
+    /// Convert Office documents with `program` (LibreOffice's `soffice`, or a stand-in in tests)
+    /// instead of the one found on this computer.
+    pub fn with_office_converter(mut self, program: impl Into<std::path::PathBuf>) -> Self {
+        self.office = Some(program.into());
+        self
+    }
+
+    /// An Office document as PDF bytes, through LibreOffice.
+    fn create_from_office(&self, name: &str, bytes: &[u8]) -> Result<Arc<Vec<u8>>, EditError> {
+        let pdf = match &self.office {
+            Some(program) => cleonpdf_create::from_office_with(program, name, bytes, cleonpdf_create::OFFICE_TIMEOUT)?,
+            None => cleonpdf_create::from_office(name, bytes)?,
+        };
+        let pdf = Arc::new(pdf);
+        // What LibreOffice wrote is input like any other: it must open before it is used.
+        open_source(name, &pdf).map(|_| pdf)
     }
 
     /// Seconds since the Unix epoch from the session clock (0 when unknown).
@@ -4427,11 +4448,14 @@ impl Session {
         self.write_new(&doc)
     }
 
-    /// Convert a file Create understands (an image or plain text) to PDF bytes; a PDF is checked
-    /// (it must open and allow copying pages) and returned as it is.
+    /// Convert a file Create understands (an image, plain text, or an Office document through
+    /// LibreOffice when it is installed) to PDF bytes; a PDF is checked (it must open and allow
+    /// copying pages) and returned as it is, as is the PDF LibreOffice writes.
     pub fn convert_to_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
         let Some(kind) = source_kind(name, bytes) else {
-            return Err(EditError::Source(format!("{name}: this file type can't be converted; use a PDF, an image or a .txt file")));
+            return Err(EditError::Source(format!(
+                "{name}: this file type can't be converted; use a PDF, an image, a .txt file or an Office document"
+            )));
         };
         let title = name.rsplit_once('.').map_or(name, |(s, _)| s);
         // Image decoders read untrusted bytes: a panic in one must not take the app down.
@@ -4439,6 +4463,7 @@ impl Session {
             SourceKind::Pdf => open_source(name, bytes).map(|_| bytes.clone()),
             SourceKind::Image => self.create_from_images(&[(name.to_string(), bytes.to_vec())]),
             SourceKind::Text => self.create_from_text(title, &decode_text(bytes)),
+            SourceKind::Office => self.create_from_office(name, bytes),
         })
         .map_err(|_| EditError::Source(format!("{name}: the file could not be read")))?;
         Ok((kind, created?))
@@ -4450,7 +4475,7 @@ impl Session {
     pub fn as_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
         let pdf = match source_kind(name, bytes) {
             Some(SourceKind::Pdf) => true,
-            Some(SourceKind::Image | SourceKind::Text) => false,
+            Some(SourceKind::Image | SourceKind::Text | SourceKind::Office) => false,
             None => name.to_ascii_lowercase().ends_with(".pdf"),
         };
         if pdf { Ok(bytes.clone()) } else { self.convert_to_pdf(name, bytes).map(|(_, pdf)| pdf) }

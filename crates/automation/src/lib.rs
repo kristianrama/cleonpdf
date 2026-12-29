@@ -1285,6 +1285,24 @@ impl Automation {
                 })?;
                 (format!("{title}.pdf"), bytes)
             }
+            "office" => {
+                let path = self.resolve(a.str("path")?, false)?;
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let bytes = read_input(&path)?;
+                if !cleonpdf_engine::is_office(&file, &bytes) {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "{file}: not an Office document; office takes {}",
+                        cleonpdf_engine::OFFICE.map(|e| format!(".{e}")).join(" ")
+                    )));
+                }
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
+                let bytes = self.session.convert_to_pdf(&file, &Arc::new(bytes)).map(|(_, pdf)| pdf).map_err(|e| match e {
+                    // No LibreOffice: something the caller can act on, not an internal failure.
+                    cleonpdf_engine::EditError::Create(cleonpdf_engine::CreateError::NoConverter(m)) => ToolError::InvalidArgs(m),
+                    e => failed(e),
+                })?;
+                (format!("{stem}.pdf"), bytes)
+            }
             other => return Err(ToolError::InvalidArgs(format!("unknown source {other:?}"))),
         };
         let name = a.opt_str("name")?.map(str::to_owned).unwrap_or(name);
