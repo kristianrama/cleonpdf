@@ -1620,20 +1620,55 @@ fn source_encodes(metrics: &Metrics, text: &str) -> bool {
     text.split(' ').all(|word| metrics.encode(word).is_some() || word_pieces(metrics, word, 1.0, 0.0).is_some())
 }
 
-/// How to show `word` in `metrics`' font when it has no single encoding: the `TJ` pieces and the
-/// advance (text space). A letter the font lacks (`è`) is built the way TeX builds it, from the
-/// font's own spacing accent and letter laid over each other: the accent is drawn first, shifted
-/// so it is centred on the letter, and a number takes the position back so the letter follows
-/// at the start of its box; the accent adds no advance. `None` if a character can't be shown.
-fn word_pieces(metrics: &Metrics, word: &str, size: f64, char_spacing: f64) -> Option<(Vec<Object>, f64)> {
+/// How to show `word` in `metrics`' font when it has no single encoding: the operators and the
+/// advance (text space). Letters the font lacks are built from glyphs it has:
+/// - "ff", "fi", "fl", "ffi" or "ffl" from the ligature glyph, when the letters apart can't all be
+///   shown (a subset keeps only the ligature a document used): one glyph, one advance;
+/// - an accented letter (`è`) the way TeX builds it, from the font's own spacing accent and letter
+///   laid over each other: the accent is drawn first, shifted so it is centred on the letter, and a
+///   number takes the position back so the letter follows at the start of its box; the accent adds
+///   no advance.
+///
+/// `None` if a character can't be shown.
+fn word_pieces(metrics: &Metrics, word: &str, size: f64, char_spacing: f64) -> Option<(Vec<Op>, f64)> {
     if !(size.is_finite() && size > 0.0 && char_spacing.is_finite()) {
         return None;
     }
     let width_of = |bytes: &[u8]| metrics.codes(bytes).iter().map(|(c, _)| metrics.width(*c)).sum::<f64>();
+    let mut ops = Vec::new();
     let mut pieces = Vec::new();
     let mut plain: Vec<u8> = Vec::new();
     let mut advance = 0.0;
-    for c in word.chars() {
+    let mut rest = word;
+    // The `TJ` gathered so far, with the plain glyphs not yet in it.
+    let flush = |ops: &mut Vec<Op>, pieces: &mut Vec<Object>, plain: &mut Vec<u8>| {
+        if !plain.is_empty() {
+            pieces.push(Object::String(PdfString::literal(std::mem::take(plain))));
+        }
+        if !pieces.is_empty() {
+            ops.push(Op::new("TJ", vec![Object::Array(std::mem::take(pieces))]));
+        }
+    };
+    while let Some(c) = rest.chars().next() {
+        if let Some((letters, tail, bytes)) = ligature_at(metrics, rest) {
+            advance += width_of(&bytes) * size + char_spacing;
+            rest = tail;
+            // A glyph whose ToUnicode gives the presentation form (U+FB01) would read back as
+            // that; the letters are said with ActualText, as Chromium writes it.
+            let reads_as_letters = metrics.codes(&bytes).first().and_then(|(code, _)| metrics.text_of(*code)).is_some_and(|t| t == letters);
+            if reads_as_letters {
+                plain.extend(bytes);
+            } else {
+                flush(&mut ops, &mut pieces, &mut plain);
+                let mut properties = Dict::new();
+                properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(letters)));
+                ops.push(Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
+                ops.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
+                ops.push(Op::new("EMC", vec![]));
+            }
+            continue;
+        }
+        rest = rest.get(c.len_utf8()..)?;
         if let Some(bytes) = metrics.encode(&c.to_string()) {
             advance += width_of(&bytes) * size + char_spacing;
             plain.extend(bytes);
@@ -1653,10 +1688,38 @@ fn word_pieces(metrics: &Metrics, word: &str, size: f64, char_spacing: f64) -> O
         plain = base;
         advance += base_width * size + char_spacing;
     }
-    if !plain.is_empty() {
-        pieces.push(Object::String(PdfString::literal(plain)));
+    flush(&mut ops, &mut pieces, &mut plain);
+    advance.is_finite().then_some((ops, advance))
+}
+
+/// The ligature glyph `text` starts with, when the font can't show its letters one by one (a
+/// subset that keeps only "fi" as one glyph), and the text after it. The longest ligature wins.
+fn ligature_at<'a>(metrics: &Metrics, text: &'a str) -> Option<(&'static str, &'a str, Vec<u8>)> {
+    const LIGATURES: [&str; 5] = ["ffi", "ffl", "ff", "fi", "fl"];
+    LIGATURES.iter().find_map(|letters| {
+        let tail = text.strip_prefix(letters)?;
+        if metrics.encode(letters).is_some() {
+            return None;
+        }
+        Some((*letters, tail, metrics.encode_ligature(letters)?))
+    })
+}
+
+/// For each character of `text`, whether `metrics`' font draws it as part of a ligature glyph
+/// (see [`ligature_at`]): such a letter can't be shown alone, only with the rest of its ligature.
+pub(crate) fn ligature_letters(metrics: &Metrics, text: &str) -> Vec<bool> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some((letters, tail, _)) = ligature_at(metrics, rest) {
+            out.extend(letters.chars().map(|_| true));
+            rest = tail;
+        } else {
+            out.push(false);
+            rest = rest.get(c.len_utf8()..).unwrap_or_default();
+        }
     }
-    advance.is_finite().then_some((pieces, advance))
+    out
 }
 
 fn source_space(doc: &Document, fonts: &Dict, metrics: &Metrics) -> f64 {
@@ -1700,43 +1763,14 @@ fn source_width_with(metrics: &Metrics, text: &str, size: f64, space: f64, char_
     for w in text.split(' ') {
         match metrics.encode(w) {
             Some(b) => words += metrics.codes(&b).iter().map(|(c, _)| metrics.width(*c) * size + char_spacing).sum::<f64>(),
-            None => {
-                match word_pieces(metrics, w, size, char_spacing).map(|(_, width)| width).or_else(|| ligature_width(metrics, w, size, char_spacing)) {
-                    Some(width) => words += width,
-                    None if strict => return None,
-                    None => {}
-                }
-            }
+            None => match word_pieces(metrics, w, size, char_spacing).map(|(_, width)| width) {
+                Some(width) => words += width,
+                None if strict => return None,
+                None => {}
+            },
         }
     }
     Some(words + text.matches(' ').count() as f64 * (space * size + char_spacing + word_spacing))
-}
-
-/// The width of a word whose "fi", "fl", "ff", "ffi" or "ffl" is one glyph in the font (a
-/// subset keeps just the ligature a text used, not the letters apart), or `None` if some other
-/// letter is missing. This only measures: the editor still draws such a word from the letters.
-fn ligature_width(metrics: &Metrics, word: &str, size: f64, char_spacing: f64) -> Option<f64> {
-    const LIGATURES: [(&str, char); 5] = [("ffi", '\u{FB03}'), ("ffl", '\u{FB04}'), ("ff", '\u{FB00}'), ("fi", '\u{FB01}'), ("fl", '\u{FB02}')];
-    let width_of = |piece: &str| -> Option<f64> {
-        let bytes = metrics.encode(piece)?;
-        Some(metrics.codes(&bytes).iter().map(|(c, _)| metrics.width(*c) * size + char_spacing).sum())
-    };
-    let mut total = 0.0;
-    let mut rest = word;
-    while let Some(c) = rest.chars().next() {
-        let ligature = LIGATURES.iter().find_map(|(letters, glyph)| {
-            let tail = rest.strip_prefix(letters)?;
-            Some((tail, width_of(&glyph.to_string())?))
-        });
-        if let Some((tail, width)) = ligature {
-            total += width;
-            rest = tail;
-        } else {
-            total += width_of(&c.to_string())?;
-            rest = rest.get(c.len_utf8()..)?;
-        }
-    }
-    total.is_finite().then_some(total)
 }
 
 fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> Result<Vec<Op>, EditError> {
@@ -1788,9 +1822,9 @@ fn source_show_spaced(
                 out.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
             }
         } else {
-            let (pieces, _) = word_pieces(metrics, word, size, char_spacing)
+            let (ops, _) = word_pieces(metrics, word, size, char_spacing)
                 .ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
-            out.push(Op::new("TJ", vec![Object::Array(pieces)]));
+            out.extend(ops);
         }
     }
     Ok(out)

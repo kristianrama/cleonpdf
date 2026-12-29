@@ -506,7 +506,11 @@ pub(super) fn rewrite_styled_block(
     let mut full_faces: HashMap<String, String> = HashMap::new();
     for (range, index) in styled_spans {
         let source = lines.get(index).unwrap_or(first);
-        for ch in softened.as_deref().unwrap_or(draft).get(range).unwrap_or_default().chars() {
+        let span = softened.as_deref().unwrap_or(draft).get(range).unwrap_or_default();
+        // A letter the source subset has only inside a ligature glyph stays in the source font,
+        // drawn with the rest of the ligature (the run is written as one string).
+        let in_ligature = metrics.get(&source.font).map(|m| ligature_letters(m, span)).unwrap_or_default();
+        for (at, ch) in span.chars().enumerate() {
             if ch == '\n' {
                 chars.push((ch, index, source.font.clone()));
                 continue;
@@ -517,7 +521,7 @@ pub(super) fn rewrite_styled_block(
                     return Err(EditError::Invalid(format!("the selected font resource {resource} cannot show U+{:04X}", u32::from(ch))));
                 }
                 resource.clone()
-            } else if metrics.get(&source.font).is_some_and(|m| source_encodes(m, &s)) {
+            } else if in_ligature.get(at).copied().unwrap_or(false) || metrics.get(&source.font).is_some_and(|m| source_encodes(m, &s)) {
                 source.font.clone()
             } else if let Some((name, _)) = metrics.iter().find(|(_, m)| {
                 cleonpdf_fonts::embedding::face_key(&m.base_font) == cleonpdf_fonts::embedding::face_key(&source.base_font) && source_encodes(m, &s)
@@ -617,21 +621,37 @@ pub(super) fn rewrite_styled_block(
         calibration.values_mut().for_each(|factor| *factor = 1.0);
     }
     let word_spacing_of = |source: &TextLine| if justified { 0.0 } else { source.origin.state.word_spacing };
-    let advance = |item: &(char, usize, String)| -> f64 {
+    // The advance of a run of characters that share their source line and font. Each word is
+    // measured whole, so that letters drawn as one glyph (a ligature the subset keeps in place of
+    // its letters) count as drawn; a word the font can't show is the sum of the letters it can.
+    let segment_advance = |segment: &[(char, usize, String)]| -> f64 {
+        let Some(item) = segment.first() else { return 0.0 };
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
-        source_width(
-            m,
-            &item.0.to_string(),
-            size_of(source, item.1),
-            source.origin.state.space_advance(source_space(doc, &fonts, m)),
-            overrides
-                .get(&item.1)
-                .and_then(|r| r.char_spacing)
-                .or(style.char_spacing)
-                .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
-            word_spacing_of(source),
-        ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
+        let size = size_of(source, item.1);
+        let space = source.origin.state.space_advance(source_space(doc, &fonts, m));
+        let char_spacing = overrides
+            .get(&item.1)
+            .and_then(|r| r.char_spacing)
+            .or(style.char_spacing)
+            .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6));
+        let word_spacing = word_spacing_of(source);
+        let one = |text: &str| source_width(m, text, size, space, char_spacing, word_spacing);
+        let string: String = segment.iter().map(|v| v.0).collect();
+        let text_width: f64 = string
+            .split_inclusive(' ')
+            .flat_map(|chunk| match chunk.strip_suffix(' ') {
+                Some(word) => [word, " "],
+                None => [chunk, ""],
+            })
+            .filter(|chunk| !chunk.is_empty())
+            .map(|chunk| {
+                source_width_with(m, chunk, size, space, char_spacing, word_spacing, true)
+                    .unwrap_or_else(|| chunk.chars().map(|c| one(&c.to_string())).sum())
+            })
+            .sum();
+        text_width
+            * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
             * calibration.get(&item.1).copied().unwrap_or(1.0)
     };
@@ -660,7 +680,7 @@ pub(super) fn rewrite_styled_block(
                     * scale
                     * source.origin.k;
             } else {
-                width += segment.iter().map(&advance).sum::<f64>();
+                width += segment_advance(segment);
             }
             at = end;
         }
@@ -773,7 +793,7 @@ pub(super) fn rewrite_styled_block(
             while row.get(end).is_some_and(|v| v.1 == item.1 && v.2 == item.2) {
                 end += 1;
             }
-            segment_advances.insert((row_index, at), row.get(at..end).unwrap_or_default().iter().map(&advance).sum::<f64>());
+            segment_advances.insert((row_index, at), segment_advance(row.get(at..end).unwrap_or_default()));
             let string: String = row.get(at..end).unwrap_or_default().iter().map(|v| v.0).collect();
             if let Some((bytes, shaped, family)) = shape_source(doc, &fonts, &item.2, &string)? {
                 shaped_runs.insert((row_index, at), (bytes, shaped, family));

@@ -811,6 +811,41 @@ impl Metrics {
         }
         Some(out)
     }
+
+    /// The bytes of the one glyph that shows the Latin ligature `letters` ("ff", "fi", "fl", "ffi"
+    /// or "ffl"): a code whose text is its presentation form (U+FB00–U+FB04, as Chromium maps it)
+    /// or the letters themselves (as pdfTeX and Word do). `None` for any other text, or when the
+    /// font has no such glyph. A subset often keeps only the ligature a document used and not the
+    /// letters apart, so this is how such a word can be written again in the document's font.
+    pub fn encode_ligature(&self, letters: &str) -> Option<Vec<u8>> {
+        let form = match letters {
+            "ff" => '\u{FB00}',
+            "fi" => '\u{FB01}',
+            "fl" => '\u{FB02}',
+            "ffi" => '\u{FB03}',
+            "ffl" => '\u{FB04}',
+            _ => return None,
+        };
+        if let Some(bytes) = self.encode(&form.to_string()) {
+            return Some(bytes);
+        }
+        // Explicit entries and the encoding are the only ones holding several characters (ranges
+        // map one to one); the lowest code wins, as in `encode`, and the text must still be the
+        // code's own (a later range can override an entry).
+        let len = self.code_len.clamp(1, 4);
+        let code = self
+            .unicode
+            .explicit
+            .iter()
+            .map(|(&code, (_, text))| (code, text))
+            .chain(self.unicode.encoding.iter().map(|(&code, text)| (code, text)))
+            .filter(|(_, text)| *text == letters)
+            .map(|(code, _)| code)
+            .filter(|&code| len == 4 || code >> (8 * len) == 0)
+            .filter(|&code| self.text_of(code).is_some_and(|t| t == letters) && self.has_glyph(code))
+            .min()?;
+        code.to_be_bytes().get(4 - len..).map(<[u8]>::to_vec)
+    }
 }
 
 /// The UTF-16 code units of CMap hex bytes.
@@ -1812,6 +1847,27 @@ mod encoding_tests {
         let m = Metrics::from_dict(&doc, &d);
         assert_eq!(m.text_of(65), None);
         assert_eq!(m.text_of(66).as_deref(), Some("B"), "neighbouring codes keep their meaning");
+    }
+
+    #[test]
+    fn a_ligature_glyph_is_found_by_its_letters_or_its_presentation_form() {
+        // `f_i` reads as the letters, `/fl` as U+FB02; both are the glyph for their letters. (On
+        // WinAnsi, which has no ligatures of its own: Standard has /fi at 174.)
+        let mut enc = Dict::new();
+        enc.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(65), Object::name("f_i"), Object::name("fl")]));
+        let (doc, d) = simple("Custom", None, Some(Object::Dict(enc)));
+        let m = Metrics::from_dict(&doc, &d);
+        assert_eq!(m.encode_ligature("fi"), Some(vec![65]));
+        assert_eq!(m.encode_ligature("fl"), Some(vec![66]));
+        assert_eq!(m.encode_ligature("ffi"), None, "no such glyph");
+        assert_eq!(m.encode_ligature("ab"), None, "not a ligature");
+        assert_eq!(m.encode_ligature(""), None);
+        // A subset without a width for the code has no glyph there.
+        let (doc, mut d) = simple("ABCDEF+Custom", None, Some(differences(vec![Object::Int(65), Object::name("f_i")])));
+        d.set(b"FirstChar".to_vec(), Object::Int(65));
+        d.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(0)]));
+        assert_eq!(Metrics::from_dict(&doc, &d).encode_ligature("fi"), None);
     }
 
     #[test]
