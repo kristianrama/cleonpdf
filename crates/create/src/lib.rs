@@ -5,8 +5,10 @@
 use cleonpdf_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 mod extract;
+mod office;
 use cleonpdf_fonts::{literal, win_ansi, wrap};
 pub use extract::{ExtractedImage, ImageExport, extract_images, image_file};
+pub use office::{DEFAULT_TIMEOUT as OFFICE_TIMEOUT, OFFICE, SOFFICE_ENV, find_libreoffice, from_office, from_office_with, is_office};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum CreateError {
@@ -14,6 +16,12 @@ pub enum CreateError {
     Image(String, String),
     #[error("{0}")]
     Invalid(String),
+    /// No program to convert with (LibreOffice for Office documents).
+    #[error("{0}")]
+    NoConverter(String),
+    /// The converter ran and failed.
+    #[error("{0}")]
+    Office(String),
 }
 
 /// US Letter in points.
@@ -511,6 +519,9 @@ pub enum SourceKind {
     Pdf,
     Image,
     Text,
+    /// A Word, Excel, PowerPoint, OpenDocument or RTF file ([`OFFICE`]), converted through
+    /// LibreOffice.
+    Office,
 }
 
 /// File extensions Create converts to PDF (images and plain text).
@@ -539,8 +550,8 @@ fn is_image(bytes: &[u8]) -> bool {
             && bytes.get(14..18).and_then(|h| <[u8; 4]>::try_from(h).ok()).is_some_and(|h| matches!(u32::from_le_bytes(h), 12 | 40 | 52 | 56 | 108 | 124)))
 }
 
-/// Whether `bytes` named `name` is a PDF, an image Create can embed, or plain text (a `.txt` or
-/// `.text` file). `None` for anything else.
+/// Whether `bytes` named `name` is a PDF, an image Create can embed, an Office document
+/// ([`is_office`]) or plain text (a `.txt` or `.text` file). `None` for anything else.
 pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
     let head = bytes.get(..bytes.len().min(1024)).unwrap_or_default();
     if head.windows(5).any(|w| w == b"%PDF-") {
@@ -548,6 +559,9 @@ pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
     }
     if is_image(bytes) {
         return Some(SourceKind::Image);
+    }
+    if is_office(name, bytes) {
+        return Some(SourceKind::Office);
     }
     let lower = name.to_ascii_lowercase();
     (lower.ends_with(".txt") || lower.ends_with(".text")).then_some(SourceKind::Text)

@@ -48,7 +48,13 @@ refused paragraph edit that left fonts behind). Recognize
 Text has still not been tried on real scans. Left from 0.4, in gap 3: tate-chu-yoko, hanging punctuation, formatting
 part of an Arabic paragraph, Hebrew and Arabic in one paragraph, formatting in vertical text; in
 gap 5, the web's Chinese face (it waits on the owner's reading of the face's licence and a sans Hans
-face in craft-fonts). The next version's scope is the owner's to choose; the longer-term order is:
+face in craft-fonts).
+
+**0.6.0 (the owner's scope, 2026-12-29): convert and share, gap 8.** (1) Create PDF from Office
+documents, through LibreOffice when it is installed: done (`create.from-office`). (2) A Word export
+that keeps layout (#773): paragraph layout done (margins, spacing, line pitch, alignment, fonts;
+measured through LibreOffice); vector rules, justified text and multi-column pages left. The
+longer-term order is:
 
 1. **Convert and share:** Create PDF from Office and a Word export that keeps layout (gap 8, #773).
    Encrypted output that Acrobat opens shipped with #836 (#774).

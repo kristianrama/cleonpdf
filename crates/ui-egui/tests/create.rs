@@ -69,6 +69,26 @@ fn opening_images_and_text_converts_them_to_new_pdfs() {
     assert!(app.open_bytes("junk.png", None, b"\x89PNG\r\n\x1a\nnot really".to_vec()).is_err());
 }
 
+/// An Office document opens as a new PDF made by LibreOffice, when it is installed (skipped
+/// otherwise); a text file named .docx is not sent to it.
+#[test]
+fn opening_an_office_document_converts_it_to_a_new_pdf() {
+    let mut app = CleonPdfApp::new();
+    app.set_option("language", "en").unwrap();
+    assert!(app.open_bytes("renamed.docx", None, b"plain text".to_vec()).is_err());
+    if cleonpdf_engine::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let source = app.session.create_from_text("letter", "Dear reader").unwrap();
+    let id = app.session.open_new("letter.pdf", source).unwrap();
+    let docx = app.session.get(id).unwrap().export_office(cleonpdf_engine::compare::OfficeFormat::Docx);
+    app.open_bytes("Letter to Ann.docx", None, docx).unwrap();
+    let doc = app.session.docs().last().unwrap();
+    assert_eq!((doc.name.as_str(), doc.info.pages.len(), doc.dirty, doc.path.is_none()), ("Letter to Ann.pdf", 1, true, true));
+}
+
 /// Open `name` and run Reduce File Size on it, saving to `out` without a dialog.
 fn reduce(name: &'static str, bytes: Vec<u8>, out: &std::path::Path) -> egui_kittest::Harness<'static, CleonPdfApp> {
     let out2 = out.to_path_buf();
@@ -194,7 +214,7 @@ fn mixed_files(app: &CleonPdfApp) -> Vec<(String, Vec<u8>)> {
     let pdf = app.session.create_from_text("a", "from a pdf").unwrap();
     vec![
         ("notes.txt".into(), b"from text".to_vec()),
-        ("report.docx".into(), b"PK\x03\x04".to_vec()),
+        ("report.pages".into(), b"PK\x03\x04".to_vec()),
         ("a.pdf".into(), pdf.to_vec()),
         ("photo.png".into(), png()),
     ]
@@ -269,7 +289,7 @@ fn multiple_files_open_as_one_document_in_the_page_grid() {
         assert_eq!(doc.info.pages.len(), 3, "the Word file can't be converted and is left out");
         assert_eq!(doc.info.outline.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(), ["notes", "a", "photo"]);
     }
-    h.get_by_label_contains("left out: report.docx");
+    h.get_by_label_contains("left out: report.pages");
     h.get_by_label("Insert a file before page 2");
     if let Ok(path) = std::env::var("CLEONPDF_CREATE_MULTIPLE_SHOT") {
         h.run_steps(20);
@@ -293,7 +313,7 @@ fn multiple_files_open_as_one_document_in_the_page_grid() {
 fn multiple_files_that_cannot_be_converted_open_nothing() {
     let mut app = CleonPdfApp::new();
     app.set_option("language", "en").unwrap();
-    app.use_files(cleonpdf_ui_egui::FilePurpose::CreateMultiple, vec![("report.docx".into(), b"PK\x03\x04".to_vec())]);
+    app.use_files(cleonpdf_ui_egui::FilePurpose::CreateMultiple, vec![("report.pages".into(), b"PK\x03\x04".to_vec())]);
     assert!(app.views.is_empty());
     assert!(app.toast.is_some());
 }

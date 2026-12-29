@@ -151,6 +151,72 @@ impl OfficeFormat {
     }
 }
 
+/// A reading block as export paragraphs (text, box in user space, line count). Reading blocks
+/// can join paragraphs that are only set apart by extra space; a block is split where the gap
+/// between two of its lines is clearly wider than its narrowest one, so each paragraph keeps its
+/// own line spacing and the space before it. Rotated and vertical blocks, and blocks whose rows
+/// can't be matched to their text, stay whole.
+fn paragraphs(b: &cleonpdf_edit::TextBlock, lines: &[cleonpdf_edit::TextLine]) -> Vec<(String, [f64; 4], usize, f64)> {
+    let whole = || vec![(b.text.clone(), b.rect, b.rows.len().max(1), 0.0)];
+    let texts: Vec<&str> = b.editor_text.split('\n').collect();
+    if b.rotation.abs() > 0.1 || b.vertical || b.rows.len() < 2 || texts.len() != b.rows.len() {
+        return whole();
+    }
+    let mut rows: Vec<[f64; 4]> = Vec::with_capacity(b.rows.len());
+    for row in &b.rows {
+        let mut rect: Option<[f64; 4]> = None;
+        for r in row.iter().filter_map(|&li| lines.get(li)).map(|l| l.rect) {
+            let u = rect.get_or_insert(r);
+            *u = [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])];
+        }
+        match rect {
+            Some(r) if r.iter().all(|v| v.is_finite()) => rows.push(r),
+            _ => return whole(),
+        }
+    }
+    let gaps: Vec<f64> = rows.windows(2).map(|w| w[0][3] - w[1][3]).collect();
+    let narrowest = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+    if !(narrowest.is_finite() && narrowest > 0.0) {
+        return whole();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for end in 1..=rows.len() {
+        let breaks = end == rows.len() || gaps.get(end - 1).is_some_and(|g| *g > narrowest * 1.35 + 1.0);
+        if !breaks {
+            continue;
+        }
+        let (part, text) = (rows.get(start..end).unwrap_or_default(), texts.get(start..end).unwrap_or_default());
+        let rect = part
+            .iter()
+            .skip(1)
+            .fold(part.first().copied().unwrap_or(b.rect), |u, r| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]);
+        let mut joined = String::new();
+        for t in text.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            if !joined.is_empty() && !joined.ends_with('-') {
+                joined.push(' ');
+            }
+            joined.push_str(t);
+        }
+        // The distance between the part's line tops, which Word keeps as its line pitch.
+        let pitch = match (part.first(), part.last()) {
+            (Some(f), Some(l)) if part.len() > 1 => (f[3] - l[3]) / (part.len() - 1) as f64,
+            _ => 0.0,
+        };
+        out.push((joined, rect, end - start, pitch));
+        start = end;
+    }
+    if out.len() < 2 {
+        let pitch = match (rows.first(), rows.last()) {
+            (Some(f), Some(l)) => (f[3] - l[3]) / (rows.len() - 1) as f64,
+            _ => 0.0,
+        };
+        vec![(b.text.clone(), b.rect, rows.len(), pitch)]
+    } else {
+        out
+    }
+}
+
 impl crate::Document {
     /// The pages as paragraphs and images (for Word, HTML and RTF export), including what
     /// form XObjects draw.
@@ -171,21 +237,30 @@ impl crate::Document {
                 let crop_width = f64::from(info.crop[2] - info.crop[0]);
                 let display_width = f64::from(if info.rotation % 180 == 0 { info.width } else { info.height });
                 let unit = if crop_width > 0.0 && crop_width.is_finite() && display_width.is_finite() { display_width / crop_width } else { 1.0 };
-                let blocks = cleonpdf_edit::reading_blocks(cos, i)
-                    .unwrap_or_default()
+                let (reading, lines) = cleonpdf_edit::reading_blocks_with_lines(cos, i).unwrap_or_default();
+                let blocks = reading
                     .into_iter()
                     .filter(|b| !b.text.trim().is_empty())
-                    .map(|b| {
+                    .flat_map(|b| {
                         let f = b.base_font.to_ascii_lowercase();
-                        cleonpdf_export::Block {
-                            text: b.text,
-                            rect: visible_rect(b.rect),
-                            size: b.size * unit,
-                            bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
-                            italic: f.contains("italic") || f.contains("oblique"),
-                            color: b.color,
-                            rotation: b.rotation - f64::from(info.rotation),
-                        }
+                        let (bold, italic) =
+                            (f.contains("bold") || f.contains("black") || f.contains("heavy"), f.contains("italic") || f.contains("oblique"));
+                        let font = cleonpdf_export::family(&b.base_font);
+                        paragraphs(&b, &lines)
+                            .into_iter()
+                            .map(|(text, rect, rows, pitch)| cleonpdf_export::Block {
+                                text,
+                                rect: visible_rect(rect),
+                                size: b.size * unit,
+                                bold,
+                                italic,
+                                color: b.color,
+                                rotation: b.rotation - f64::from(info.rotation),
+                                font: font.clone(),
+                                rows,
+                                pitch: pitch * unit,
+                            })
+                            .collect::<Vec<_>>()
                     })
                     .collect();
                 let images = cleonpdf_edit::reading_images(cos, i)

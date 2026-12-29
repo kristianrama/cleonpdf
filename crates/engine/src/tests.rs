@@ -789,6 +789,79 @@ fn mixed_files_convert_and_combine_in_order() {
     assert_eq!(outline_titles(&s.get(id).unwrap().info.outline), ["notes→1", "a→2", "scan→3"]);
 }
 
+/// Held by every test in this crate that writes a program or starts one: a program written while
+/// another thread forks can't be started until that child has exec'd ("Text file busy" on Linux),
+/// so they take turns.
+pub(crate) fn serial_spawns() -> std::sync::MutexGuard<'static, ()> {
+    static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A stand-in for LibreOffice: a shell script run as `soffice`, writing `pdf` (or whatever
+/// `body` says) into the folder after `--outdir`.
+#[cfg(unix)]
+fn fake_soffice(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join("soffice");
+    let script =
+        format!("#!/bin/sh\nprev=\"\"; for a in \"$@\"; do if [ \"$prev\" = \"--outdir\" ]; then out=\"$a\"; fi; prev=\"$a\"; done\n{body}\n");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn office_documents_convert_through_the_office_converter_and_its_pdf_is_checked() {
+    let _serial = serial_spawns();
+    let dir = tempfile_dir("office-convert");
+    std::fs::write(dir.join("made.pdf"), fixture(2)).unwrap();
+    let copy = fake_soffice(&dir, &format!("cp '{}' \"$out/source.pdf\"", dir.join("made.pdf").display()));
+    let s = Session::new().with_office_converter(&copy);
+    let (kind, pdf) = s.convert_to_pdf("Budget.xlsx", &Arc::new(b"PK\x03\x04 package".to_vec())).unwrap();
+    assert_eq!(kind, SourceKind::Office);
+    assert_eq!(*pdf, fixture(2));
+    // Combine takes it like any other file.
+    assert!(!Arc::ptr_eq(&s.as_pdf("Budget.xlsx", &Arc::new(b"PK\x03\x04 package".to_vec())).unwrap(), &pdf));
+    // What the converter writes is read like any input: a PDF header on junk is refused.
+    let junk = fake_soffice(&dir, "printf '%%PDF-1.7 and nothing else' > \"$out/source.pdf\"");
+    let s = Session::new().with_office_converter(&junk);
+    assert!(s.convert_to_pdf("Budget.xlsx", &Arc::new(b"PK\x03\x04".to_vec())).is_err());
+    // A renamed text file is not sent to the converter at all.
+    let e = Session::new().with_office_converter(&copy).convert_to_pdf("notes.docx", &Arc::new(b"plain".to_vec())).unwrap_err();
+    assert!(e.to_string().contains("can't be converted"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fresh folder for one test.
+#[cfg(unix)]
+fn tempfile_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("cleonpdf-engine-{tag}-{}-{nanos:x}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// With LibreOffice installed (skipped otherwise): a Word file CleonPDF exported comes back as a
+/// PDF with the same text.
+#[test]
+fn a_word_export_converts_back_to_pdf_through_libreoffice() {
+    let _serial = serial_spawns();
+    if cleonpdf_create::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let mut s = Session::new();
+    let text = s.create_from_text("t", "Round trip through Word").unwrap();
+    let id = s.open("t.pdf", None, text, None).unwrap();
+    let docx = s.get(id).unwrap().export_office(compare::OfficeFormat::Docx);
+    let (kind, pdf) = s.convert_to_pdf("Round trip.docx", &Arc::new(docx)).unwrap();
+    assert_eq!(kind, SourceKind::Office);
+    let back = s.open_new("Round trip.pdf", pdf).unwrap();
+    assert_eq!(page_texts(&s, back), ["Round trip through Word"]);
+}
+
 #[test]
 fn utf16_and_code_page_text_files_convert_to_their_text() {
     let mut s = Session::new();
@@ -929,8 +1002,13 @@ fn a_page_with_a_form_field_shown_twice_keeps_one_field() {
 #[test]
 fn files_that_cannot_be_converted_are_refused_clearly() {
     let s = Session::new();
-    let err = s.convert_to_pdf("report.docx", &Arc::new(b"PK\x03\x04".to_vec())).unwrap_err();
-    assert_eq!(err, EditError::Source("report.docx: this file type can't be converted; use a PDF, an image or a .txt file".into()));
+    // A ZIP package CleonPDF doesn't convert (Apple Pages), and a .docx that isn't one.
+    let err = s.convert_to_pdf("report.pages", &Arc::new(b"PK\x03\x04".to_vec())).unwrap_err();
+    assert_eq!(
+        err,
+        EditError::Source("report.pages: this file type can't be converted; use a PDF, an image, a .txt file or an Office document".into())
+    );
+    assert!(matches!(s.convert_to_pdf("report.docx", &Arc::new(b"plain text".to_vec())), Err(EditError::Source(_))));
     assert!(matches!(s.convert_to_pdf("empty", &Arc::new(Vec::new())), Err(EditError::Source(_))));
     // Damaged inputs of a known type fail with an error, not a panic.
     assert!(s.convert_to_pdf("bad.png", &Arc::new(b"\x89PNG\r\n\x1a\nnope".to_vec())).is_err());
@@ -951,8 +1029,8 @@ fn files_for_combine_are_made_into_pdfs_and_pdfs_pass_through() {
     assert!(Arc::ptr_eq(&s.as_pdf("old.PDF", &headless).unwrap(), &headless));
     assert!(s.as_pdf("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
     assert!(s.as_pdf("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().starts_with(b"%PDF-"));
-    let err = s.as_pdf("report.docx", &Arc::new(b"PK\x03\x04".to_vec())).unwrap_err();
-    assert!(matches!(err, EditError::Source(m) if m.starts_with("report.docx: this file type can't be converted")));
+    let err = s.as_pdf("report.pages", &Arc::new(b"PK\x03\x04".to_vec())).unwrap_err();
+    assert!(matches!(err, EditError::Source(m) if m.starts_with("report.pages: this file type can't be converted")));
 }
 
 fn protected(user: &str, owner: &str, permissions: i32) -> Arc<Vec<u8>> {
@@ -5723,4 +5801,100 @@ fn a_rebuilt_file_with_settled_generations_signs_as_it_is() {
     assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")));
     let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
     assert_eq!(cover_and_square(signed), (true, false), "the signed file shows the cover");
+}
+
+/// A one-page US Letter PDF drawing `content` with Helvetica as /F1.
+fn letter_page(content: &str) -> Vec<u8> {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// A report page laid out the way a word processor would: a title centred over a column that
+/// starts 90 pt in, a date set flush right, a heading, and paragraphs wrapped to the column with
+/// 14 pt between lines and 10 pt between paragraphs. Returns the PDF and the lines it draws.
+fn report_page() -> (Vec<u8>, Vec<String>) {
+    use cleonpdf_fonts::{helvetica_width, wrap};
+    let (left, right) = (90.0, 522.0);
+    let mut content = String::new();
+    let mut lines = Vec::new();
+    let mut put = |text: &str, x: f64, y: f64, size: f64, content: &mut String| {
+        content.push_str(&format!("BT /F1 {size} Tf {x:.2} {y:.2} Td ({text}) Tj ET\n"));
+        lines.push(text.to_string());
+    };
+    let title = "Quarterly Report";
+    let tw = helvetica_width(title, 20.0);
+    put(title, (left + right - tw) / 2.0, 700.0, 20.0, &mut content);
+    let date = "29 December 2026";
+    put(date, right - helvetica_width(date, 11.0), 676.0, 11.0, &mut content);
+    put("Overview", left, 640.0, 14.0, &mut content);
+    let paragraphs = [
+        "Sales grew in every region this quarter, led by the northern stores, which opened two new branches and kept their costs flat while the others caught up.",
+        "The second paragraph says what comes next: a review of the supply contracts in January, and a decision on the new warehouse before the end of March.",
+    ];
+    let mut y = 616.0;
+    for p in paragraphs {
+        for line in wrap(p, 11.0, right - left) {
+            put(&line, left, y, 11.0, &mut content);
+            y -= 14.0;
+        }
+        y -= 10.0;
+    }
+    (letter_page(&content), lines)
+}
+
+/// Word export keeps where the text is (#773, 0.6.0): a report page exported to Word and
+/// converted back by LibreOffice (skipped when it isn't installed) draws every line within a few
+/// points of where the PDF drew it, with the same line breaks.
+#[test]
+fn word_export_keeps_where_the_text_is() {
+    let _serial = serial_spawns();
+    if cleonpdf_create::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let (pdf, lines) = report_page();
+    let mut s = Session::new();
+    let id = s.open("report.pdf", None, Arc::new(pdf), None).unwrap();
+    let docx = s.get(id).unwrap().export_office(compare::OfficeFormat::Docx);
+    if let Ok(dir) = std::env::var("CLEONPDF_EXPORT_DIR") {
+        std::fs::write(format!("{dir}/report.docx"), &docx).unwrap();
+    }
+    let (_, back) = s.convert_to_pdf("report.docx", &Arc::new(docx)).unwrap();
+    let back = s.open_new("report (Word).pdf", back).unwrap();
+    // Top-left corner of each line, from the top of the page.
+    let corners = |s: &Session, id: DocId| -> Vec<(String, f64, f64)> {
+        let d = s.get(id).unwrap();
+        let h = f64::from(d.info.pages[0].height);
+        d.text_lines(0).iter().map(|l| (l.text.trim().to_string(), l.rect[0], h - l.rect[3])).collect()
+    };
+    let (before, after) = (corners(&s, id), corners(&s, back));
+    assert_eq!(s.get(back).unwrap().info.pages.len(), 1, "still one page");
+    let mut worst = (0.0f64, 0.0f64);
+    for text in &lines {
+        let a = before.iter().find(|l| &l.0 == text).unwrap_or_else(|| panic!("{text:?} not in the PDF: {before:?}"));
+        let b = after.iter().find(|l| &l.0 == text).unwrap_or_else(|| panic!("{text:?} is not a line after the round trip: {after:?}"));
+        worst = (worst.0.max((a.1 - b.1).abs()), worst.1.max((a.2 - b.2).abs()));
+    }
+    assert!(worst.0 <= 3.0 && worst.1 <= 4.0, "lines moved by up to {:.1} pt across and {:.1} pt down:\n{before:?}\n{after:?}", worst.0, worst.1);
 }

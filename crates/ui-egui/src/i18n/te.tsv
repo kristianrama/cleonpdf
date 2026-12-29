@@ -1794,6 +1794,7 @@ action wizard	Start	ప్రారంభించు
 	Draw your {what} below.	కింద మీ {what} గీయండి.
 	Your name	మీ పేరు
 	Images and text (converted to PDF)	చిత్రాలు, టెక్స్ట్ (PDFగా మార్చబడతాయి)
+	Office documents (converted with LibreOffice)	Office పత్రాలు (LibreOffice తో మార్చబడతాయి)
 	Images and text	చిత్రాలు, టెక్స్ట్
 	Check Box Style:	చెక్ బాక్స్ శైలి:
 	Button Style:	బటన్ శైలి:

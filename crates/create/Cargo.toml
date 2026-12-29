@@ -1,6 +1,6 @@
 [package]
 name = "cleonpdf-create"
-description = "Create PDFs: blank documents, from images (PNG, JPEG) and from plain text"
+description = "Create PDFs: blank documents, from images, plain text and (through LibreOffice) Office documents"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

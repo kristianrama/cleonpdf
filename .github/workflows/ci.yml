@@ -193,6 +193,30 @@ jobs:
           rm -rf "$RUNNER_TEMP"/softhsm/tokens/*
           cargo test -p cleonpdf-ui-egui --test signing_token -- --test-threads=1
 
+  libreoffice:
+    name: Create PDF from Office (LibreOffice)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: libreoffice
+      # LibreOffice runs as an external program, as on a user's computer; it is never linked.
+      # Without it the conversion tests skip, so this job requires it.
+      - name: Install LibreOffice
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui
+          echo "CLEONPDF_REQUIRE_LIBREOFFICE=1" >> "$GITHUB_ENV"
+      - name: Conversion tests (Office to PDF, and Word export layout through LibreOffice)
+        run: |
+          cargo test -p cleonpdf-create --lib office
+          cargo test -p cleonpdf-engine --lib -- libreoffice office_documents word_export_keeps_where_the_text_is
+          cargo test -p cleonpdf-automation --test automation -- creating_a_pdf_from_an_office_document
+
   interop-macos:
     name: interop (macOS)
     runs-on: macos-latest

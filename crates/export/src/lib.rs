@@ -2,7 +2,9 @@
 //!
 //! The engine reduces each page to [`Page`]: paragraphs (text, box, size, bold/italic) and
 //! images (encoded bytes and box), in reading order. The writers turn that into a flowing
-//! document: headings are the paragraphs set larger than the body text. Word keeps pages with
+//! document: headings are the paragraphs set larger than the body text. In Word, each flowing
+//! paragraph keeps its place: the margins are where the page's content is, and the space before,
+//! line pitch, indents, alignment and font family come from the page. Word keeps pages with
 //! rotated text, or text overlapped by artwork or watermark-sized text, as positioned, editable
 //! shapes to avoid reflowing overlays; other pages flow with images inline.
 
@@ -15,7 +17,7 @@ pub use pptx::pptx;
 pub use zip::Zip;
 
 /// A paragraph of a page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub text: String,
     /// [x0, y0, x1, y1] on the displayed page in points (y up).
@@ -28,6 +30,68 @@ pub struct Block {
     pub color: [f64; 3],
     /// Counterclockwise baseline angle in user space (degrees).
     pub rotation: f64,
+    /// The font family to set it in, as Office names it ([`family`]); empty when unknown.
+    pub font: String,
+    /// How many lines the paragraph has on the page (0 or 1: one line).
+    pub rows: usize,
+    /// The distance between its lines' tops in points; 0 when unknown (one line).
+    pub pitch: f64,
+}
+
+/// The font family Office uses for a PDF font named `base_font`: the subset tag and the style
+/// suffix are dropped (`ABCDEF+Calibri-Bold` → `Calibri`), PostScript names are spaced the way
+/// Office names the family (`TimesNewRomanPS-BoldMT` → `Times New Roman`), and the standard 14
+/// fonts become the faces Office has for them (Helvetica → Arial, Times → Times New Roman,
+/// Courier → Courier New). Empty for an empty or unreadable name.
+pub fn family(base_font: &str) -> String {
+    let name = match base_font.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
+        _ => base_font,
+    };
+    // The family is what comes before the style: `Name-Style` or `Name,Style`.
+    let mut name = name.split([',', '-']).next().unwrap_or_default().trim().to_string();
+    // PostScript suffixes and styles written without a separator (`ArialMT`, `ArialBold`).
+    loop {
+        let before = name.len();
+        for suffix in ["PSMT", "MT", "PS", "BoldItalic", "BoldOblique", "Bold", "Italic", "Oblique", "Regular"] {
+            if name.len() > suffix.len() + 2 && name.ends_with(suffix) {
+                name.truncate(name.len() - suffix.len());
+            }
+        }
+        if name.len() == before {
+            break;
+        }
+    }
+    let standard = match name.to_ascii_lowercase().as_str() {
+        "" => return String::new(),
+        "helvetica" | "arial" => Some("Arial"),
+        "times" | "timesroman" | "timesnewroman" => Some("Times New Roman"),
+        "courier" | "couriernew" => Some("Courier New"),
+        "symbol" => Some("Symbol"),
+        "zapfdingbats" => Some("Zapf Dingbats"),
+        _ => None,
+    };
+    if let Some(s) = standard {
+        return s.to_string();
+    }
+    // Space a PostScript name at its word boundaries: `SegoeUI` → `Segoe UI`, `OpenSans` →
+    // `Open Sans`. Names that are already spaced, or not ASCII, are kept as they are.
+    if name.contains(' ') || !name.is_ascii() {
+        return name.chars().filter(|c| allowed(*c)).take(64).collect();
+    }
+    let chars: Vec<char> = name.chars().take(64).collect();
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).and_then(|p| chars.get(p));
+        let next = chars.get(i + 1);
+        let boundary = c.is_ascii_uppercase()
+            && prev.is_some_and(|p| p.is_ascii_lowercase() || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase())));
+        if boundary {
+            out.push(' ');
+        }
+        out.push(*c);
+    }
+    out
 }
 
 /// An image of a page.
@@ -424,8 +488,12 @@ pub(crate) fn hex(c: [f64; 3]) -> Option<String> {
 }
 
 /// A formatted text run (shared by paragraphs and table cells).
-fn run_xml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3]) -> String {
+fn run_xml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3], font: &str) -> String {
     let mut rpr = String::new();
+    if !font.is_empty() {
+        let f = esc(font);
+        rpr.push_str(&format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\" w:eastAsia=\"{f}\"/>"));
+    }
     if bold {
         rpr.push_str("<w:b/>");
     }
@@ -462,7 +530,7 @@ fn docx_table(t: &Table) -> String {
             let w: i64 = widths.iter().take(c.span.min(widths.len())).sum();
             s.push_str(&format!(
                 "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}</w:tcPr><w:p>{}</w:p></w:tc>",
-                run_xml(&c.text, c.size, c.bold, c.italic, c.color)
+                run_xml(&c.text, c.size, c.bold, c.italic, c.color, "")
             ));
         }
         // Pad the grid so every row covers all columns (Word rejects short rows).
@@ -548,7 +616,7 @@ fn positioned_page<'a>(page: &'a Page, media: &mut Vec<(String, &'a Image)>, sha
         );
         s.push_str(&format!(
             "<w:r><w:pict><v:rect id=\"Text{}\" style=\"{style}\" filled=\"f\" stroked=\"f\"><v:textbox inset=\"0,0,0,0\" style=\"mso-fit-shape-to-text:t\"><w:txbxContent><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>{}</w:p></w:txbxContent></v:textbox><w10:wrap type=\"none\"/></v:rect></w:pict></w:r>",
-            shape_id, run_xml(&b.text, b.size, b.bold, b.italic, b.color)
+            shape_id, run_xml(&b.text, b.size, b.bold, b.italic, b.color, &b.font)
         ));
     }
     for im in &page.images {
@@ -569,14 +637,126 @@ fn word_page_size(page: &Page) -> (i64, i64) {
     (twips(page.width), twips(page.height))
 }
 
+/// A page's margins in points (left, top, right, bottom): where its content is, so text flows in a
+/// column as wide as the page's and starts where it starts. At least a quarter inch (an eighth of a
+/// small page), at most a quarter of the page, so text keeps half of it; an empty page gets an inch.
+fn margins(page: &Page) -> [f64; 4] {
+    let (w, h) = (finite_or(page.width, 612.0).clamp(7.2, 1584.0), finite_or(page.height, 792.0).clamp(7.2, 1584.0));
+    let rects = page.blocks.iter().map(|b| b.rect).chain(page.images.iter().map(|im| im.rect)).filter(|r| r.iter().all(|v| v.is_finite()));
+    let mut bbox: Option<[f64; 4]> = None;
+    for r in rects {
+        let b = bbox.get_or_insert(r);
+        *b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+    }
+    let fallback = [(w / 8.0).min(72.0), (h / 8.0).min(72.0)];
+    let Some(b) = bbox else { return [fallback[0], fallback[1], fallback[0], fallback[1]] };
+    let fit = |m: f64, side: f64| if m.is_finite() { m.clamp(18.0_f64.min(side / 8.0), side / 4.0) } else { side / 8.0 };
+    [fit(b[0], w), fit(h - b[3], h), fit(w - b[2], w), fit(b[1], h)]
+}
+
+fn finite_or(v: f64, d: f64) -> f64 {
+    if v.is_finite() { v } else { d }
+}
+
+/// Points as twips (1/20 pt), bounded for Word.
+fn twips(pt: f64) -> i64 {
+    if pt.is_finite() { (pt * 20.0).round().clamp(0.0, 31680.0) as i64 } else { 0 }
+}
+
 fn section(page: &Page) -> String {
     let (pw, ph) = word_page_size(page);
-    let (mx, my) = ((pw / 8).min(1440), (ph / 8).min(1440));
+    let [l, t, r, b] = margins(page);
+    // Rounded down, so the widest line still fits its column.
+    let (l, t, b) = (twips(l), twips(t), twips(b));
+    let r = if r.is_finite() { (r * 20.0).floor().clamp(0.0, 31680.0) as i64 } else { 0 };
     format!(
-        "<w:sectPr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{pw}\" w:h=\"{ph}\"/><w:pgMar w:top=\"{my}\" w:right=\"{mx}\" w:bottom=\"{my}\" w:left=\"{mx}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/></w:sectPr>",
-        my / 2,
-        my / 2
+        "<w:sectPr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{pw}\" w:h=\"{ph}\"/><w:pgMar w:top=\"{t}\" w:right=\"{r}\" w:bottom=\"{b}\" w:left=\"{l}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/></w:sectPr>",
+        t / 2,
+        b / 2
     )
+}
+
+/// Where the flow of one page has got to: paragraphs are spaced, indented and aligned so each
+/// starts where it starts on the PDF page, and their lines are as far apart as there.
+struct Flow {
+    /// Left, top, right, bottom margins (points).
+    margins: [f64; 4],
+    width: f64,
+    height: f64,
+    /// How far down the text area the next paragraph starts, in points.
+    cursor: f64,
+}
+
+impl Flow {
+    fn new(page: &Page) -> Self {
+        Self { margins: margins(page), width: finite_or(page.width, 612.0), height: finite_or(page.height, 792.0), cursor: 0.0 }
+    }
+
+    /// Where `rect` starts below the top of the text area (points).
+    fn top_of(&self, rect: [f64; 4]) -> f64 {
+        finite_or(self.height - rect[3] - self.margins[1], 0.0)
+    }
+
+    /// The paragraph properties that put `b` where it is: space before, line pitch, indents and
+    /// alignment; `style` is the paragraph style (a heading) or empty.
+    fn paragraph(&mut self, b: &Block, style: &str) -> String {
+        let size = if b.size.is_finite() && b.size > 0.0 { b.size.min(1638.0) } else { 11.0 };
+        let rows = b.rows.max(1);
+        let height = finite_or(b.rect[3] - b.rect[1], size).max(0.0);
+        // The distance between lines: measured from their tops when the engine knows them, else
+        // the block's height spread over its lines, or 1.2 × size for one line; kept within what
+        // reads as the same paragraph.
+        let measured = if b.pitch.is_finite() && b.pitch > 0.0 {
+            b.pitch
+        } else if rows > 1 {
+            (height - size).max(0.0) / (rows - 1) as f64
+        } else {
+            size * 1.2
+        };
+        let pitch = if measured.is_finite() && (size * 0.95..=size * 3.0).contains(&measured) { measured } else { size * 1.2 };
+        let top = self.top_of(b.rect);
+        let before = (top - self.cursor).max(0.0);
+        self.cursor = self.cursor + before + pitch * rows as f64;
+        let [ml, _, mr, _] = self.margins;
+        let column = (self.width - ml - mr).max(1.0);
+        let (left, right) = (finite_or(b.rect[0] - ml, 0.0), finite_or(self.width - mr - b.rect[2], 0.0));
+        let width = finite_or(b.rect[2] - b.rect[0], 0.0);
+        // A single line clear of both sides is centred or right-aligned when it sits so; longer
+        // paragraphs keep their indents, so Word wraps them in a column as wide as the PDF's.
+        let one_line = rows == 1 && width < column * 0.8;
+        // Centred lines get indents that put their centre where it is on the page (the column
+        // here ends at the widest line, which may be short of the column it was centred on).
+        let (jc, ind) = if one_line && left > 10.0 && right > 10.0 && (left - right).abs() <= column * 0.15 {
+            let k = left.min(right);
+            ("<w:jc w:val=\"center\"/>", format!("<w:ind w:left=\"{}\" w:right=\"{}\"/>", twips(left - k), twips(right - k)))
+        } else if one_line && left > 10.0 && right.abs() <= 3.0 {
+            ("<w:jc w:val=\"right\"/>", format!("<w:ind w:left=\"0\" w:right=\"{}\"/>", twips(right.max(0.0))))
+        } else {
+            let l = if left > 2.0 { twips(left) } else { 0 };
+            // A right indent only for a paragraph clearly narrower than the column, less a little
+            // slack: one set to its own widest line would push that line's last word over.
+            let r = if rows > 1 && right > 18.0 { twips(right - 3.0) } else { 0 };
+            ("", if l > 0 || r > 0 { format!("<w:ind w:left=\"{l}\" w:right=\"{r}\"/>") } else { String::new() })
+        };
+        format!(
+            "<w:pPr>{style}<w:spacing w:before=\"{}\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/>{ind}{jc}</w:pPr>",
+            twips(before),
+            twips(pitch).max(20)
+        )
+    }
+
+    /// The paragraph properties for an inline image at `rect`, `height` points tall in Word.
+    fn image(&mut self, rect: [f64; 4], height: f64) -> String {
+        let before = (self.top_of(rect) - self.cursor).max(0.0);
+        self.cursor += before + finite_or(height, 0.0).max(0.0);
+        format!("<w:pPr><w:spacing w:before=\"{}\" w:after=\"0\"/></w:pPr>", twips(before))
+    }
+
+    /// A table whose bottom is at `rect`'s went into the flow.
+    fn past(&mut self, rect: [f64; 4]) {
+        let bottom = finite_or(self.height - rect[1] - self.margins[1], self.cursor);
+        self.cursor = self.cursor.max(bottom);
+    }
 }
 
 /// A Word document (.docx, Office Open XML). Ordinary pages flow as paragraphs and tables;
@@ -586,11 +766,11 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
     let mut media: Vec<(String, &Image)> = Vec::new();
     // Word needs a paragraph between adjacent tables and after the last one in the body.
     let mut after_table = false;
-    let run = |b: &Block| run_xml(&b.text, b.size, b.bold, b.italic, b.color);
+    let run = |b: &Block| run_xml(&b.text, b.size, b.bold, b.italic, b.color, &b.font);
     let mut shape_id = 0usize;
     for (page_index, page) in pages.iter().enumerate() {
-        let (pw, _) = word_page_size(page);
-        let text_w = (pw - 2 * (pw / 8).min(1440)) as f64 / 20.0;
+        let mut flow = Flow::new(page);
+        let text_w = (flow.width - flow.margins[0] - flow.margins[2]).max(1.0);
         if positioned(page) {
             body.push_str(&positioned_page(page, &mut media, &mut shape_id));
             after_table = false;
@@ -599,17 +779,18 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
                 match &it {
                     Item::Para(b, lvl) => {
                         let style = match lvl {
-                            1 => "<w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>",
-                            2 => "<w:pPr><w:pStyle w:val=\"Heading2\"/></w:pPr>",
+                            1 => "<w:pStyle w:val=\"Heading1\"/>",
+                            2 => "<w:pStyle w:val=\"Heading2\"/>",
                             _ => "",
                         };
-                        body.push_str(&format!("<w:p>{style}{}</w:p>", run(b)));
+                        body.push_str(&format!("<w:p>{}{}</w:p>", flow.paragraph(b, style), run(b)));
                     }
                     Item::Table(t) => {
                         if after_table {
                             body.push_str("<w:p/>");
                         }
                         body.push_str(&docx_table(t));
+                        flow.past(t.rect);
                     }
                     Item::Img(im) => {
                         let n = media.len() + 1;
@@ -617,9 +798,10 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
                         // Size on the page, in EMU (12700 per point), at most the text width.
                         let (w, h) = ((im.rect[2] - im.rect[0]).max(1.0), (im.rect[3] - im.rect[1]).max(1.0));
                         let k = (text_w / w).min(1.0);
+                        let spacing = flow.image(im.rect, h * k);
                         let (cx, cy) = ((w * k * 12700.0) as i64, (h * k * 12700.0) as i64);
                         body.push_str(&format!(
-                    "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Picture {n}\"/>\
+                    "<w:p>{spacing}<w:r><w:drawing><wp:inline><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Picture {n}\"/>\
 <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
 <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{n}\" name=\"{name}\"/><pic:cNvPicPr/></pic:nvPicPr>\
 <pic:blipFill><a:blip r:embed=\"rIdImg{n}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
@@ -677,10 +859,12 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
         ));
     }
     doc_rels.push_str("</Relationships>");
+    // Heading styles set no bold of their own: a run is bold when its PDF font is, so a heading
+    // set in a regular face keeps its width (and its centre) in Word.
     let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:style>\
-<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"240\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>\
-<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"240\"/><w:outlineLvl w:val=\"0\"/></w:pPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"1\"/></w:pPr></w:style>\
 </w:styles>";
     let core = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{}</dc:title></cp:coreProperties>",
@@ -815,6 +999,7 @@ mod tests {
             italic: false,
             color: [0.0; 3],
             rotation: 0.0,
+            ..Default::default()
         };
         Page {
             width: 612.0,
@@ -896,6 +1081,7 @@ mod tests {
             italic: false,
             color: [0.8; 3],
             rotation: 0.0,
+            ..Default::default()
         });
         p.images = page().images;
         let xml = part(&docx(&[p], "Invoice"), "word/document.xml");
@@ -944,6 +1130,75 @@ mod tests {
     }
 
     #[test]
+    fn pdf_font_names_become_the_families_office_has() {
+        for (pdf, office) in [
+            ("ABCDEF+Calibri-Bold", "Calibri"),
+            ("TimesNewRomanPS-BoldMT", "Times New Roman"),
+            ("TimesNewRomanPSMT", "Times New Roman"),
+            ("Times-Roman", "Times New Roman"),
+            ("Helvetica-BoldOblique", "Arial"),
+            ("ArialMT", "Arial"),
+            ("Arial,Bold", "Arial"),
+            ("CourierNewPSMT", "Courier New"),
+            ("Courier", "Courier New"),
+            ("SegoeUI-Semibold", "Segoe UI"),
+            ("OpenSans-Regular", "Open Sans"),
+            ("ABCDEF+MyriadPro-It", "Myriad Pro"),
+            ("NotoSans-Regular", "Noto Sans"),
+            ("ABCDEF+PTSans-Bold", "PT Sans"),
+            ("", ""),
+            ("abcdef+lower", "abcdef+lower"),
+        ] {
+            assert_eq!(family(pdf), office, "{pdf}");
+        }
+        assert!(family(&"Q".repeat(10_000)).len() <= 64, "bounded");
+    }
+
+    /// A paragraph starts where it starts on the page (#773): the margins are where the content
+    /// is, the space before each paragraph is the gap above it, its lines are as far apart as on
+    /// the page, a centred title stays centred on its own centre, a date set flush right stays
+    /// right, and every run names its font.
+    #[test]
+    fn word_paragraphs_keep_their_place_spacing_alignment_and_font() {
+        let block = |text: &str, rect: [f64; 4], size: f64, rows: usize, pitch: f64| Block {
+            text: text.into(),
+            rect,
+            size,
+            font: "Times New Roman".into(),
+            rows,
+            pitch,
+            ..Default::default()
+        };
+        let p = Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: vec![
+                block("Report", [250.0, 700.0, 330.0, 720.0], 20.0, 1, 0.0),
+                block("29 December 2026", [430.0, 676.0, 520.0, 687.0], 11.0, 1, 0.0),
+                block(&"Body text that runs over two lines here. ".repeat(4), [100.0, 600.0, 520.0, 625.0], 11.0, 2, 14.0),
+            ],
+            images: Vec::new(),
+        };
+        let xml = part(&docx(&[p], "Layout"), "word/document.xml");
+        // Content box: left 100, top 72 (792 - 720), right 92 (612 - 520); the bottom (600) is
+        // held to a quarter of the page.
+        assert!(xml.contains("<w:pgMar w:top=\"1440\" w:right=\"1840\" w:bottom=\"3960\" w:left=\"2000\""), "{xml}");
+        let paras: Vec<&str> = xml.split("<w:p>").skip(1).collect();
+        // The title's centre is 290, the column's 310: indents move it there.
+        assert!(paras[0].contains("<w:ind w:left=\"0\" w:right=\"800\"/><w:jc w:val=\"center\"/>"), "{}", paras[0]);
+        // The date is flush right; its top is 33 pt down, 9 pt below the title's 24 pt line.
+        assert!(paras[1].contains("<w:jc w:val=\"right\"/>") && paras[1].contains("w:before=\"180\""), "{}", paras[1]);
+        // The body: 14 pt between lines; its top is 95 pt down, 48.8 pt below the date's 13.2 pt
+        // line (which ends at 46.2), and it starts at the margin.
+        assert!(paras[2].contains("w:line=\"280\" w:lineRule=\"exact\"") && paras[2].contains("w:before=\"976\""), "{}", paras[2]);
+        assert!(!paras[2].contains("<w:jc"), "{}", paras[2]);
+        assert_eq!(xml.matches("<w:rFonts w:ascii=\"Times New Roman\"").count(), 3);
+        // Headings carry no bold of their own.
+        let styles = part(&docx(&[page()], "Styles"), "word/styles.xml");
+        assert!(!styles.contains("<w:b/>"), "{styles}");
+    }
+
+    #[test]
     fn word_opens_text_with_control_characters_and_long_pages() {
         // #72: text extracted without a usable /ToUnicode holds C0 controls, which XML forbids;
         // Word then refused the whole file. A till receipt is also taller than Word's 22 in.
@@ -957,6 +1212,7 @@ mod tests {
             italic: false,
             color: [0.0; 3],
             rotation: 0.0,
+            ..Default::default()
         });
         let xml = part(&docx(&[p.clone()], "Receipt\u{1}"), "word/document.xml");
         assert!(xml.contains(">Total 4.50\tGBP</w:t>"), "{xml}");
@@ -964,10 +1220,14 @@ mod tests {
         assert!(xml.contains("<w:pgSz w:w=\"12240\" w:h=\"31680\"/>"), "clamped to 22 in: {xml}");
         assert!(xml.contains("<w:sz w:val=\"24\"/>"), "a non-finite size falls back to 12 pt");
         assert!(rtf(&[p]).contains("Total 4.50\tGBP"));
-        // A narrow page keeps room for text: margins shrink.
+        // A narrow page keeps room for text: each margin is at most a quarter of the page, so
+        // content that runs past this one leaves half of it for the column.
         let narrow = Page { width: 100.0, height: 200.0, ..page() };
         let xml = part(&docx(&[narrow], "Narrow"), "word/document.xml");
-        assert!(xml.contains("<w:pgMar w:top=\"500\" w:right=\"250\" w:bottom=\"500\" w:left=\"250\""), "{xml}");
+        let pg_mar = xml.split("<w:pgMar").nth(1).unwrap();
+        let margin =
+            |side: &str| -> i64 { pg_mar.split(&format!(" w:{side}=\"")).nth(1).and_then(|r| r.split('"').next()).unwrap().parse().unwrap() };
+        assert!(margin("left") + margin("right") <= 1000 && margin("left") >= 250 && margin("right") >= 250, "{xml}");
     }
 
     #[test]
@@ -1010,6 +1270,7 @@ mod tests {
             italic: true,
             color: [0.0; 3],
             rotation: 0.0,
+            ..Default::default()
         });
         let r = rtf(&[p]);
         assert!(r.starts_with("{\\rtf1") && r.ends_with('}'));
@@ -1027,6 +1288,7 @@ mod tests {
             italic: false,
             color: [0.0; 3],
             rotation: 0.0,
+            ..Default::default()
         };
         Page {
             width: 612.0,
@@ -1050,6 +1312,7 @@ mod tests {
                     italic: false,
                     color: [0.0; 3],
                     rotation: 0.0,
+                    ..Default::default()
                 },
             ],
             images: Vec::new(),
@@ -1101,7 +1364,16 @@ mod tests {
             .map(|i| {
                 let (row, col) = (i / 2, i / 2 + i % 2);
                 let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
-                Block { text: "x".into(), rect: [x, y, x + 8.0, y + 12.0], size: 11.0, bold: false, italic: false, color: [0.0; 3], rotation: 0.0 }
+                Block {
+                    text: "x".into(),
+                    rect: [x, y, x + 8.0, y + 12.0],
+                    size: 11.0,
+                    bold: false,
+                    italic: false,
+                    color: [0.0; 3],
+                    rotation: 0.0,
+                    ..Default::default()
+                }
             })
             .collect();
         let started = std::time::Instant::now();
@@ -1128,6 +1400,7 @@ mod tests {
                             italic: false,
                             color: [0.0; 3],
                             rotation: 0.0,
+                            ..Default::default()
                         }
                     })
                 })
@@ -1150,6 +1423,7 @@ mod tests {
             italic: false,
             color: [0.0; 3],
             rotation: 0.0,
+            ..Default::default()
         };
         let p = Page {
             width: 612.0,
