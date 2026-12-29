@@ -32,6 +32,10 @@ ActualText already supplies typing order, so the editor preserves it without app
 a second bidi reversal; adjacent visual glyph runs still recover their own reading order.
 Only right-to-left ActualText is kept apart this way: left-to-right spans, such as the Latin
 ligatures (`fi`, `fl`) Word and Chrome wrap in ActualText mid-word, join their line as before.
+When a subset holds such a ligature but not its letters apart (a browser keeps only the glyphs a
+document used), retyped text that needs the letters is written with the ligature glyph in the
+source font (`ff`, `fi`, `fl`, `ffi`, `ffl`), wrapped in ActualText when the glyph's ToUnicode
+gives the presentation form, so it reads back as the letters typed.
 
 For headless editing, use `text_font_files` → `text_font_import` → `text_fonts` and pass a
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.
