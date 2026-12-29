@@ -126,8 +126,15 @@ update the numbers.
     the reflow works on all four. A browser PDF whose subset font holds only the glyphs the text
     used (a "fi" ligature and no loose "f") had its row measured with the word missing, so a
     rewritten heading came out 32% wider; a row's width is now measured with the ligature, and left
-    uncalibrated when a word can't be measured. **Still open from that check:** a loose "f" outside
-    the subset is drawn in a substitute face; a browser PDF whose paragraphs are 10 pt apart
+    uncalibrated when a word can't be measured. **Fixed (2026-12-29):** a word with such an "f"
+    was still drawn with the "f" in Helvetica (a whole line in Helvetica when one line was
+    replaced); an f, ff, fi, fl, ffi or ffl the subset keeps only as a ligature glyph is now
+    written with that glyph in the source font, found by its presentation form (Chromium) or by
+    its letters (pdfTeX, Word), with ActualText for the letters when the glyph reads as U+FB01,
+    and a rewrapped row measures it as drawn. Synthetic subsets only; not checked on a real
+    browser PDF. **Still open from that check:** a loose letter the subset has in no glyph (an
+    "f" before a letter it has no ligature with, "st" and other ligatures) is drawn in a
+    substitute face; a browser PDF whose paragraphs are 10 pt apart
     reads as one block (a deliberate mixed-style region, see above).
     **Fixed:** wkhtmltopdf's word-by-word text read back with tabs between words, because its
     font maps the space glyph to U+0009 in ToUnicode. A ToUnicode entry that is a single tab,

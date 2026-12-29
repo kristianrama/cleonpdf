@@ -3691,8 +3691,13 @@ fn a_row_a_rewrite_adds_follows_the_hanging_indent_of_the_last_row() {
 /// glyph (code 9). Every glyph is 5 pt wide at 10 pt, the space 2.5 pt and the ligature 8 pt.
 /// `maps_ligature` tells whether its ToUnicode says what the glyph is (U+FB01), as Chromium's does.
 fn fi_subset_page(content: &str, maps_ligature: bool) -> Document {
-    let ligature = if maps_ligature { "<0009> <FB01> " } else { "" };
-    let count = if maps_ligature { 7 } else { 6 };
+    fi_subset_page_mapped(content, maps_ligature.then_some("FB01"))
+}
+
+/// [`fi_subset_page`] whose ToUnicode gives the ligature glyph `ligature` (UTF-16 hex), if any.
+fn fi_subset_page_mapped(content: &str, ligature: Option<&str>) -> Document {
+    let count = if ligature.is_some() { 7 } else { 6 };
+    let ligature = ligature.map(|hex| format!("<0009> <{hex}> ")).unwrap_or_default();
     let cmap = format!(
         "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
          1 begincodespacerange <0000> <FFFF> endcodespacerange {count} beginbfchar \
@@ -3735,6 +3740,64 @@ fn a_row_with_a_ligature_glyph_keeps_its_width_when_rewritten() {
     for scale in scales {
         assert!((scale - 100.0 * 51.5 / 50.5).abs() < 0.5, "the row is written at {scale}%, not at its measured 102%");
     }
+}
+
+/// A word whose "fi" the subset holds only as the ligature glyph is written with that glyph, in the
+/// document's own font, instead of drawing the whole paragraph in a substitute face (the subset
+/// has no loose "f").
+#[test]
+fn a_word_needing_a_letter_the_subset_holds_only_in_a_ligature_keeps_the_source_font() {
+    let content = "BT /F1 10 Tf 72 700 Td [<00040008> -100 <00030004000500060007>] TJ /Span <</ActualText (fi)>> BDC <0009> Tj EMC <00040008> Tj ET";
+    // "codifica" is 6 glyphs of 5 pt and the 8 pt ligature, "ca " 12.5 pt more. Rewrapped rows keep
+    // the source row's 102% (its 1 pt gap, see the test above); a one-row rewrite is set at 100%.
+    for (edit, expected) in [("ca codifica\nca", 51.5), ("codifica ca", 50.5)] {
+        let mut doc = fi_subset_page(content, true);
+        let result = text::replace_block(&mut doc, 0, 0, edit).unwrap();
+        assert_eq!(result.substituted, None, "{edit:?} was drawn in a substitute face");
+        let after = reopen(&doc);
+        let fonts: Vec<String> = cleonpdf_content::parse(&page_content_bytes(&after, 0))
+            .ops
+            .iter()
+            .filter(|o| o.is("Tf"))
+            .filter_map(|o| o.operands.first().and_then(|n| n.as_name()).map(|n| String::from_utf8_lossy(n).into_owned()))
+            .collect();
+        assert!(!fonts.is_empty() && fonts.iter().all(|f| f == "F1"), "{edit:?} is drawn in {fonts:?}");
+        let read: String = text::text_lines(&after, 0).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(read, edit.replace('\n', " "));
+        let codifica = text::text_lines(&after, 0).unwrap().into_iter().find(|l| l.text.contains("codifica")).unwrap();
+        let width = codifica.rect[2] - codifica.rect[0];
+        assert!((width - expected).abs() < 0.6, "{:?} is {width} pt wide, expected {expected}", codifica.text);
+    }
+}
+
+/// A rewrapped row measures a ligature glyph at its own width (8 pt), not as the loose letters it
+/// stands for (the "i" alone, 5 pt, the "f" not at all): "fica fica fica" is 59 pt, more than the
+/// paragraph's 51.5 pt, and must wrap rather than run past the paragraph's right edge.
+#[test]
+fn a_rewrapped_row_measures_a_ligature_glyph_as_drawn() {
+    let content = "BT /F1 10 Tf 72 700 Td [<00040008> -100 <00030004000500060007>] TJ /Span <</ActualText (fi)>> BDC <0009> Tj EMC <00040008> Tj ET";
+    let mut doc = fi_subset_page(content, true);
+    let result = text::replace_block(&mut doc, 0, 0, "fica fica fica\nca").unwrap();
+    assert_eq!(result.substituted, None);
+    let after = reopen(&doc);
+    let lines = text::text_lines(&after, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "), "fica fica fica ca");
+    for line in &lines {
+        assert!(line.rect[2] < 72.0 + 51.5 + 0.6, "{:?} ends at {}, past the paragraph's right edge {}", line.text, line.rect[2], 72.0 + 51.5);
+    }
+}
+
+/// A producer whose ToUnicode gives the ligature glyph as the two letters it stands for ("fi",
+/// as pdfTeX and Word write it) has no U+FB01 to look up; the glyph is found by its letters.
+#[test]
+fn a_ligature_glyph_mapped_to_its_letters_is_used_for_them() {
+    let content = "BT /F1 10 Tf 72 700 Td <0004000800030004000500060007000900040008000300040008> Tj ET";
+    let mut doc = fi_subset_page_mapped(content, Some("00660069"));
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "ca codifica ca");
+    let result = text::replace_line(&mut doc, 0, 0, "ca ca codifica").unwrap();
+    assert_eq!(result.substituted, None);
+    let after = reopen(&doc);
+    assert_eq!(text::text_lines(&after, 0).unwrap()[0].text, "ca ca codifica");
 }
 
 /// When the font can't say what a glyph is, the row's measured width is unknown, and rewriting
