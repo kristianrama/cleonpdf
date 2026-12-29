@@ -290,11 +290,21 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_an_error_not_a_crash() {
+        let _serial = serial();
         let missing = Path::new("/nonexistent/cleonpdf-no-soffice");
         let e = from_office_with(missing, "a.docx", b"PK\x03\x04", Duration::from_secs(5)).unwrap_err();
         assert!(matches!(&e, CreateError::Office(m) if m.contains("couldn't start LibreOffice")), "{e:?}");
         let e = from_office_with(missing, "a.docx", b"not a zip", Duration::from_secs(5)).unwrap_err();
         assert!(matches!(&e, CreateError::Invalid(m) if m.contains("not a .docx document")), "{e:?}");
+    }
+
+    /// Held by every test here that writes a stand-in program or starts one. A program written
+    /// while another thread forks can't be started until that child has exec'd (its copy of the
+    /// still-open file makes Linux answer "Text file busy", seen on CI), so writing and starting
+    /// programs take turns.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A stand-in for LibreOffice: a shell script that does what `script` says with the
@@ -331,6 +341,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_pdf_written_by_the_converter_is_returned_and_its_folder_removed() {
+        let _serial = serial();
         // The output folder and the input follow `--outdir`; the profile and the profile settings
         // are already in place.
         let (_d, program) = fake(
@@ -350,6 +361,7 @@ printf '%%PDF-1.7\nfake from %s\n' "$(basename "$input")" > "$out/source.pdf""#,
     #[cfg(unix)]
     #[test]
     fn a_converter_that_writes_nothing_says_why() {
+        let _serial = serial();
         let (_d, program) = fake("echo 'Error: source file could not be loaded' >&2; exit 1");
         let e = from_office_with(&program, "a.xlsx", b"PK\x03\x04", Duration::from_secs(20)).unwrap_err();
         assert!(matches!(&e, CreateError::Office(m) if m.contains("LibreOffice failed") && m.contains("could not be loaded")), "{e:?}");
@@ -361,6 +373,7 @@ printf '%%PDF-1.7\nfake from %s\n' "$(basename "$input")" > "$out/source.pdf""#,
     #[cfg(unix)]
     #[test]
     fn a_converter_that_writes_something_else_is_refused() {
+        let _serial = serial();
         let (_d, program) =
             fake(r#"for a in "$@"; do if [ "$prev" = "--outdir" ]; then out="$a"; fi; prev="$a"; done; echo hello > "$out/source.pdf""#);
         let e = from_office_with(&program, "a.pptx", b"PK\x03\x04", Duration::from_secs(20)).unwrap_err();
@@ -370,6 +383,7 @@ printf '%%PDF-1.7\nfake from %s\n' "$(basename "$input")" > "$out/source.pdf""#,
     #[cfg(unix)]
     #[test]
     fn a_converter_that_hangs_is_stopped() {
+        let _serial = serial();
         let (_d, program) = fake("exec sleep 30");
         let started = std::time::Instant::now();
         let e = from_office_with(&program, "a.odt", b"PK\x03\x04", Duration::from_millis(300)).unwrap_err();
@@ -381,6 +395,7 @@ printf '%%PDF-1.7\nfake from %s\n' "$(basename "$input")" > "$out/source.pdf""#,
     /// PDF with its text, and a linked image on a local server is not fetched.
     #[test]
     fn libreoffice_converts_a_word_document_without_fetching_its_links() {
+        let _serial = serial();
         let Some(program) = find_libreoffice() else {
             assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
             eprintln!("skipped: LibreOffice is not installed");

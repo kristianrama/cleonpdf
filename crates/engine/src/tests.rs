@@ -789,6 +789,14 @@ fn mixed_files_convert_and_combine_in_order() {
     assert_eq!(outline_titles(&s.get(id).unwrap().info.outline), ["notes→1", "a→2", "scan→3"]);
 }
 
+/// Held by every test in this crate that writes a program or starts one: a program written while
+/// another thread forks can't be started until that child has exec'd ("Text file busy" on Linux),
+/// so they take turns.
+pub(crate) fn serial_spawns() -> std::sync::MutexGuard<'static, ()> {
+    static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A stand-in for LibreOffice: a shell script run as `soffice`, writing `pdf` (or whatever
 /// `body` says) into the folder after `--outdir`.
 #[cfg(unix)]
@@ -805,6 +813,7 @@ fn fake_soffice(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
 #[cfg(unix)]
 #[test]
 fn office_documents_convert_through_the_office_converter_and_its_pdf_is_checked() {
+    let _serial = serial_spawns();
     let dir = tempfile_dir("office-convert");
     std::fs::write(dir.join("made.pdf"), fixture(2)).unwrap();
     let copy = fake_soffice(&dir, &format!("cp '{}' \"$out/source.pdf\"", dir.join("made.pdf").display()));
@@ -837,6 +846,7 @@ fn tempfile_dir(tag: &str) -> std::path::PathBuf {
 /// PDF with the same text.
 #[test]
 fn a_word_export_converts_back_to_pdf_through_libreoffice() {
+    let _serial = serial_spawns();
     if cleonpdf_create::find_libreoffice().is_none() {
         assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
         eprintln!("skipped: LibreOffice is not installed");
