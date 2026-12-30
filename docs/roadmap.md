@@ -1,6 +1,6 @@
 # CleonPDF roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-29 · **Change:** minor (0.6.0 prepared: Create PDF from Office documents through LibreOffice, and a Word export that keeps paragraph layout; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-24 · **Last updated:** 2026-12-30 · **Change:** minor (0.6.1 prepared: a patch for two zbus/zvariant advisories on Linux; estimates unchanged and not re-measured since the fork) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Forward-looking: the milestones, the current focus and what comes next. The parity numbers behind
 it are in [target-app-parity.md](target-app-parity.md), the ranked work list in [gaps.md](gaps.md),
@@ -50,7 +50,7 @@ part of an Arabic paragraph, Hebrew and Arabic in one paragraph, formatting in v
 gap 5, the web's Chinese face (it waits on the owner's reading of the face's licence and a sans Hans
 face in craft-fonts).
 
-**0.6.0 is prepared (the owner's scope, 2026-12-29): convert and share, gap 8.** (1) Create PDF from Office
+**0.6.0 is released (the owner's scope, 2026-12-29; 0.6.1, 2026-12-30, patches its zbus advisories): convert and share, gap 8.** (1) Create PDF from Office
 documents, through LibreOffice when it is installed: done (`create.from-office`). (2) A Word export
 that keeps layout (#773): paragraph layout done (margins, spacing, line pitch, alignment, fonts;
 measured through LibreOffice); vector rules, justified text and multi-column pages left. The
