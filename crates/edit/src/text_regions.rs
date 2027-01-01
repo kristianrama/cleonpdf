@@ -58,10 +58,22 @@ fn layout_angle(line: &TextLine) -> f64 {
 /// (a ragged paragraph, or one with a single row to go by, has none).
 pub(super) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
     let rights: Vec<f64> = block.rows.iter().rev().skip(1).filter_map(|r| row_rect(r, lines).map(|rect| rect[2])).collect();
+    justified_right_edge(&rights, block.rect[0])
+}
+
+/// The right edge a paragraph was justified to, from the right edges of its rows but the last
+/// (`rights`) and its left edge: at least two such rows, and six in ten of them end within
+/// 0.4% of the paragraph's width (at least 0.75 pt) of the rightmost. `None` for a ragged
+/// paragraph, one with too few rows to go by, or edges that aren't finite. The editor rejustifies
+/// rewritten paragraphs by this rule and the Word export marks them justified by it.
+pub fn justified_right_edge(rights: &[f64], left: f64) -> Option<f64> {
     let right = rights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let tolerance = ((right - block.rect[0]) * 0.004).max(0.75);
+    let tolerance = ((right - left) * 0.004).max(0.75);
+    if rights.len() < 2 || !right.is_finite() || !tolerance.is_finite() {
+        return None;
+    }
     let flush = rights.iter().filter(|r| right - **r <= tolerance).count();
-    (rights.len() >= 2 && right.is_finite() && flush * 10 >= rights.len() * 6).then_some(right)
+    (flush.saturating_mul(10) >= rights.len().saturating_mul(6)).then_some(right)
 }
 
 pub(super) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
