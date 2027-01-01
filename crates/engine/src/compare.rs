@@ -155,9 +155,9 @@ impl OfficeFormat {
 /// can join paragraphs that are only set apart by extra space; a block is split where the gap
 /// between two of its lines is clearly wider than its narrowest one, so each paragraph keeps its
 /// own line spacing and the space before it. Rotated and vertical blocks, and blocks whose rows
-/// can't be matched to their text, stay whole.
-fn paragraphs(b: &cleonpdf_edit::TextBlock, lines: &[cleonpdf_edit::TextLine]) -> Vec<(String, [f64; 4], usize, f64)> {
-    let whole = || vec![(b.text.clone(), b.rect, b.rows.len().max(1), 0.0)];
+/// can't be matched to their text, stay whole (and are not marked justified).
+fn paragraphs(b: &cleonpdf_edit::TextBlock, lines: &[cleonpdf_edit::TextLine]) -> Vec<(String, [f64; 4], usize, f64, bool)> {
+    let whole = || vec![(b.text.clone(), b.rect, b.rows.len().max(1), 0.0, false)];
     let texts: Vec<&str> = b.editor_text.split('\n').collect();
     if b.rotation.abs() > 0.1 || b.vertical || b.rows.len() < 2 || texts.len() != b.rows.len() {
         return whole();
@@ -179,6 +179,16 @@ fn paragraphs(b: &cleonpdf_edit::TextBlock, lines: &[cleonpdf_edit::TextLine]) -
     if !(narrowest.is_finite() && narrowest > 0.0) {
         return whole();
     }
+    // A paragraph is justified when its rows but the last end at one right edge (the editor's
+    // rule) and its rows after the first start at one left edge (within a point): a right-aligned block also ends
+    // flush, but its rows start at different places, and Word would stretch them across.
+    let justified = |part: &[[f64; 4]]| {
+        let left = part.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+        let rights: Vec<f64> = part.iter().rev().skip(1).map(|r| r[2]).collect();
+        let lefts = part.iter().skip(1).map(|r| r[0]);
+        let (lo, hi) = lefts.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), l| (lo.min(l), hi.max(l)));
+        cleonpdf_edit::justified_right_edge(&rights, left).is_some() && hi - lo <= 1.0
+    };
     let mut out = Vec::new();
     let mut start = 0;
     for end in 1..=rows.len() {
@@ -203,7 +213,7 @@ fn paragraphs(b: &cleonpdf_edit::TextBlock, lines: &[cleonpdf_edit::TextLine]) -
             (Some(f), Some(l)) if part.len() > 1 => (f[3] - l[3]) / (part.len() - 1) as f64,
             _ => 0.0,
         };
-        out.push((joined, rect, end - start, pitch));
+        out.push((joined, rect, end - start, pitch, justified(part)));
         start = end;
     }
     if out.len() < 2 {
@@ -211,7 +221,7 @@ fn paragraphs(b: &cleonpdf_edit::TextBlock, lines: &[cleonpdf_edit::TextLine]) -
             (Some(f), Some(l)) => (f[3] - l[3]) / (rows.len() - 1) as f64,
             _ => 0.0,
         };
-        vec![(b.text.clone(), b.rect, rows.len(), pitch)]
+        vec![(b.text.clone(), b.rect, rows.len(), pitch, justified(&rows))]
     } else {
         out
     }
@@ -248,7 +258,7 @@ impl crate::Document {
                         let font = cleonpdf_export::family(&b.base_font);
                         paragraphs(&b, &lines)
                             .into_iter()
-                            .map(|(text, rect, rows, pitch)| cleonpdf_export::Block {
+                            .map(|(text, rect, rows, pitch, justified)| cleonpdf_export::Block {
                                 text,
                                 rect: visible_rect(rect),
                                 size: b.size * unit,
@@ -259,6 +269,7 @@ impl crate::Document {
                                 font: font.clone(),
                                 rows,
                                 pitch: pitch * unit,
+                                justified,
                             })
                             .collect::<Vec<_>>()
                     })

@@ -36,6 +36,9 @@ pub struct Block {
     pub rows: usize,
     /// The distance between its lines' tops in points; 0 when unknown (one line).
     pub pitch: f64,
+    /// Justified on the page: its rows but the last end at one right edge, which is
+    /// `rect[2]` (the engine decides it by the rule the text editor rejustifies by).
+    pub justified: bool,
 }
 
 /// The font family Office uses for a PDF font named `base_font`: the subset tag and the style
@@ -731,6 +734,13 @@ impl Flow {
             ("<w:jc w:val=\"center\"/>", format!("<w:ind w:left=\"{}\" w:right=\"{}\"/>", twips(left - k), twips(right - k)))
         } else if one_line && left > 10.0 && right.abs() <= 3.0 {
             ("<w:jc w:val=\"right\"/>", format!("<w:ind w:left=\"0\" w:right=\"{}\"/>", twips(right.max(0.0))))
+        } else if b.justified && rows > 1 {
+            // Justified rows end at the paragraph's right edge, so the column ends exactly there:
+            // a justified row's words fit in less than its width (its spaces were widened), so it
+            // needs none of the slack a ragged paragraph's right indent keeps.
+            let l = if left > 2.0 { twips(left) } else { 0 };
+            let r = if right > 2.0 { twips(right) } else { 0 };
+            ("<w:jc w:val=\"both\"/>", if l > 0 || r > 0 { format!("<w:ind w:left=\"{l}\" w:right=\"{r}\"/>") } else { String::new() })
         } else {
             let l = if left > 2.0 { twips(left) } else { 0 };
             // A right indent only for a paragraph clearly narrower than the column, less a little
@@ -1196,6 +1206,32 @@ mod tests {
         // Headings carry no bold of their own.
         let styles = part(&docx(&[page()], "Styles"), "word/styles.xml");
         assert!(!styles.contains("<w:b/>"), "{styles}");
+    }
+
+    /// A justified paragraph is justified in Word, in a column that ends where its rows end (no
+    /// slack taken off); a ragged one beside it keeps the left alignment and the slack.
+    #[test]
+    fn word_justifies_a_justified_paragraph_to_its_own_right_edge() {
+        let body = "Body text that runs over three lines here. ".repeat(6);
+        let block =
+            |rect: [f64; 4], justified: bool| Block { text: body.clone(), rect, size: 11.0, rows: 3, pitch: 14.0, justified, ..Default::default() };
+        let p = Page {
+            width: 612.0,
+            height: 792.0,
+            // Content box: left 72, right 612 - 540 = 72. The justified paragraph ends 40 pt
+            // short of the right margin, the ragged one at it.
+            blocks: vec![block([72.0, 650.0, 500.0, 692.0], true), block([72.0, 580.0, 540.0, 622.0], false)],
+            images: Vec::new(),
+        };
+        let xml = part(&docx(&[p], "Justified"), "word/document.xml");
+        let paras: Vec<&str> = xml.split("<w:p>").skip(1).collect();
+        assert!(paras[0].contains("<w:ind w:left=\"0\" w:right=\"800\"/><w:jc w:val=\"both\"/>"), "{}", paras[0]);
+        assert!(!paras[1].contains("<w:jc"), "{}", paras[1]);
+        // One line is never justified, whatever the flag says.
+        let mut one = block([200.0, 650.0, 400.0, 661.0], true);
+        one.rows = 1;
+        let xml = part(&docx(&[Page { width: 612.0, height: 792.0, blocks: vec![one], images: Vec::new() }], "One"), "word/document.xml");
+        assert!(!xml.contains("w:val=\"both\""), "{xml}");
     }
 
     #[test]

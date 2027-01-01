@@ -53,7 +53,8 @@ face in craft-fonts).
 **0.6.0 is released (the owner's scope, 2026-12-29; 0.6.1, 2026-12-30, patches its zbus advisories): convert and share, gap 8.** (1) Create PDF from Office
 documents, through LibreOffice when it is installed: done (`create.from-office`). (2) A Word export
 that keeps layout (#773): paragraph layout done (margins, spacing, line pitch, alignment, fonts;
-measured through LibreOffice); vector rules, justified text and multi-column pages left. The
+measured through LibreOffice), justified paragraphs since 2027-01-01; vector rules and multi-column
+pages left. The
 longer-term order is:
 
 1. **Convert and share:** Create PDF from Office and a Word export that keeps layout (gap 8, #773).

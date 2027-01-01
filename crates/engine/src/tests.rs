@@ -5862,6 +5862,102 @@ fn report_page() -> (Vec<u8>, Vec<String>) {
     (letter_page(&content), lines)
 }
 
+/// A page with a justified paragraph (every row but the last widened to the column with `Tw`),
+/// a ragged one and a right-aligned address of three rows. Returns the PDF, the justified
+/// paragraph's rows and the column's left and right edges.
+fn justified_page() -> (Vec<u8>, Vec<String>, f64, f64) {
+    use cleonpdf_fonts::{helvetica_width, wrap};
+    let (left, right) = (90.0, 522.0);
+    let mut content = String::new();
+    let justified = "Sales grew in every region this quarter, led by the northern stores, which opened two new branches and kept their costs flat while the others caught up with them over the summer, and the board expects the same next year.";
+    let rows = wrap(justified, 11.0, right - left);
+    let mut y = 700.0;
+    for (i, row) in rows.iter().enumerate() {
+        let spaces = row.matches(' ').count();
+        let tw = if i + 1 < rows.len() && spaces > 0 { (right - left - helvetica_width(row, 11.0)) / spaces as f64 } else { 0.0 };
+        content.push_str(&format!("BT /F1 11 Tf {tw:.4} Tw {left:.2} {y:.2} Td ({row}) Tj ET\n"));
+        y -= 14.0;
+    }
+    y -= 20.0;
+    let ragged = "The second paragraph says what comes next: a review of the supply contracts in January, and a decision on the new warehouse before the end of March.";
+    for row in wrap(ragged, 11.0, right - left) {
+        content.push_str(&format!("BT /F1 11 Tf {left:.2} {y:.2} Td ({row}) Tj ET\n"));
+        y -= 14.0;
+    }
+    y -= 20.0;
+    for row in ["Northern Stores Ltd", "12 Harbour Road", "Aberdeen"] {
+        content.push_str(&format!("BT /F1 11 Tf {:.2} {y:.2} Td ({row}) Tj ET\n", right - helvetica_width(row, 11.0)));
+        y -= 14.0;
+    }
+    (letter_page(&content), rows, left, right)
+}
+
+/// Only the justified paragraph is exported as justified: not the ragged one, whose rows end
+/// anywhere, and not the right-aligned address, whose rows end flush but start anywhere.
+#[test]
+fn export_marks_only_justified_paragraphs_justified() {
+    let (pdf, rows, _, right) = justified_page();
+    assert!(rows.len() >= 3, "{rows:?}");
+    let mut s = Session::new();
+    let id = s.open("justified.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let blocks = &pages[0].blocks;
+    let find = |start: &str| blocks.iter().find(|b| b.text.starts_with(start)).unwrap_or_else(|| panic!("{start:?} not in {blocks:?}"));
+    let j = find("Sales grew");
+    assert!(j.justified && j.rows == rows.len() && (j.rect[2] - right).abs() < 1.0, "{j:?}");
+    assert!(!find("The second paragraph").justified);
+    let address: Vec<_> = blocks.iter().filter(|b| ["Northern", "12 Harbour", "Aberdeen"].iter().any(|t| b.text.contains(t))).collect();
+    assert!(!address.is_empty() && address.iter().all(|b| !b.justified), "{address:?}");
+}
+
+/// Word export keeps a justified paragraph justified (gap 8): converted back by LibreOffice
+/// (skipped when it isn't installed), its rows but the last still end at the column's right edge,
+/// with the same line breaks.
+#[test]
+fn word_export_keeps_a_justified_paragraph_flush() {
+    let _serial = serial_spawns();
+    if cleonpdf_create::find_libreoffice().is_none() {
+        assert!(std::env::var_os("CLEONPDF_REQUIRE_LIBREOFFICE").is_none(), "CLEONPDF_REQUIRE_LIBREOFFICE is set but LibreOffice was not found");
+        eprintln!("skipped: LibreOffice is not installed");
+        return;
+    }
+    let (pdf, rows, left, right) = justified_page();
+    let mut s = Session::new();
+    let id = s.open("justified.pdf", None, Arc::new(pdf), None).unwrap();
+    let docx = s.get(id).unwrap().export_office(compare::OfficeFormat::Docx);
+    let (_, back) = s.convert_to_pdf("justified.docx", &Arc::new(docx)).unwrap();
+    let back = s.open_new("justified (Word).pdf", back).unwrap();
+    let d = s.get(back).unwrap();
+    // The paragraph's rows after the round trip, top to bottom, as (left, right, text). A
+    // justified row LibreOffice writes keeps the space it broke at, whose advance its box
+    // includes: the ink ends one space earlier.
+    let space = cleonpdf_fonts::helvetica_width(" ", 11.0);
+    let lines = d.text_lines(0);
+    let top = lines.iter().find(|l| l.text.trim_start().starts_with("Sales grew")).map(|l| l.rect[3]).expect("the paragraph's first row");
+    let mut by_row: Vec<(f64, f64, f64, String)> = Vec::new();
+    for l in lines.iter().filter(|l| l.rect[3] <= top + 0.5 && l.rect[3] > top - 14.0 * rows.len() as f64 - 2.0) {
+        let ink = if l.text.ends_with(' ') { l.rect[2] - space } else { l.rect[2] };
+        match by_row.iter_mut().find(|r| (r.0 - l.rect[3]).abs() < 2.0) {
+            Some(r) => {
+                r.1 = r.1.min(l.rect[0]);
+                r.2 = r.2.max(ink);
+                r.3 = format!("{} {}", r.3, l.text.trim());
+            }
+            None => by_row.push((l.rect[3], l.rect[0], ink, l.text.trim().to_string())),
+        }
+    }
+    by_row.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let found: Vec<(f64, f64, String)> = by_row.into_iter().map(|r| (r.1, r.2, r.3)).collect();
+    let words = |t: &str| t.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(found.iter().map(|r| words(&r.2)).collect::<Vec<_>>(), rows.iter().map(|r| words(r)).collect::<Vec<_>>(), "line breaks: {found:?}");
+    for (i, (l, r, _)) in found.iter().enumerate() {
+        assert!((l - left).abs() <= 3.0, "row {i} starts at {l}, not at {left}: {found:?}");
+        if i + 1 < found.len() {
+            assert!((r - right).abs() <= 2.0, "row {i} ends at {r}, not flush at {right}: {found:?}");
+        }
+    }
+}
+
 /// Word export keeps where the text is (#773, 0.6.0): a report page exported to Word and
 /// converted back by LibreOffice (skipped when it isn't installed) draws every line within a few
 /// points of where the PDF drew it, with the same line breaks.
